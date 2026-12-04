@@ -28,6 +28,9 @@ export type Scene = {
   title: string;
   narration: string;
   video_url: string | null;
+  chapter?: string;
+  role?: string;
+  status?: "writing" | "rendering" | "ready" | "failed";
   assessment: {
     multiple_choice: { question: string; choices: string[]; correct_index: number };
   };
@@ -39,33 +42,46 @@ export type Job = {
   stage: string;
   progress: number;
   scenes: Scene[];
+  total?: number;
   topic?: string;
   error?: string;
 };
 
 export const mediaUrl = (path: string | null) => (path ? (/^https?:/.test(path) ? path : `${API_URL}${path}`) : null);
 
-/** Start a lesson and resolve when it finishes. Calls onUpdate with each poll. */
-export async function generateLesson(prompt: string, onUpdate?: (j: Job) => void): Promise<Job> {
-  const { data } = await api.post<{ job_id: string }>("/generate", { prompt });
+/** Start a lesson. scenes = 0 lets the planner pick the length. */
+export async function startLesson(prompt: string, scenes = 0): Promise<string> {
+  const { data } = await api.post<{ job_id: string }>("/generate", { prompt, scenes });
+  return data.job_id;
+}
+
+export async function getJob(id: string): Promise<Job> {
+  const { data } = await api.get<Job>(`/jobs/${id}`);
+  return data;
+}
+
+const sceneReady = (s?: Scene) => !!s && (s.status === "ready" || s.status === "failed" || !!s.video_url);
+
+/** Poll until the first scene can be watched (the rest keep rendering) or the job ends. */
+export async function waitForFirstScene(id: string, onUpdate?: (j: Job) => void): Promise<Job> {
   const started = Date.now();
   while (true) {
     await new Promise((r) => setTimeout(r, 2500));
     let job: Job;
     try {
-      ({ data: job } = await api.get<Job>(`/jobs/${data.job_id}`));
+      job = await getJob(id);
     } catch (e) {
-      if (Date.now() - started > 8 * 60 * 1000) throw e;
+      if (Date.now() - started > 10 * 60 * 1000) throw e;
       continue; // transient network error, keep polling
     }
     onUpdate?.(job);
-    if (job.status === "done") return job;
-    if (job.status === "error") {
-      throw new Error(job.error || "Generation failed");
-    }
-    if (Date.now() - started > 8 * 60 * 1000) throw new Error("This is taking too long. Try a simpler topic.");
+    if (job.status === "error") throw new Error(job.error || "Generation failed");
+    if (job.status === "done" || sceneReady(job.scenes[0])) return job;
+    if (Date.now() - started > 10 * 60 * 1000) throw new Error("This is taking too long. Try again in a minute.");
   }
 }
+
+export const isSceneReady = sceneReady;
 
 // ---- language -------------------------------------------------------------------
 export type Lang = { code: string; name: string; native: string };

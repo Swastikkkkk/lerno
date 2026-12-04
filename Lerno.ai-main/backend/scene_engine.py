@@ -33,13 +33,45 @@ COLORS = {"accent": ACC, "blue": ACC, "yellow": HOT, "highlight": HOT, "good": G
 config.background_color = BG
 
 # frame is 14.22 x 8 (y from -4 to 4)
-TITLE_Y = 3.3
-ZONE_TOP, ZONE_BOT = 2.6, -1.35      # diagram and its labels live here
-NOTE_Y = -1.9                         # one line of text under the diagram
-SAFE_BOT = -2.35                      # the player's caption bar covers everything below this
-MAXW = 12.6
-GAP = 0.18                            # minimum clear space between two separate things
-LABEL_H = 0.32
+TITLE_Y = 3.38
+ZONE_TOP, ZONE_BOT = 2.72, -1.72     # diagram and its labels live here
+NOTE_Y = -2.28                        # one line of text under the diagram
+SAFE_BOT = -2.72                      # the player's caption bar covers everything below this
+FULL_W = 13.0
+MAXW = FULL_W                         # width of the diagram zone (narrower when a side panel is shown)
+ZX = 0.0                              # x centre of the diagram zone
+GAP = 0.2                             # minimum clear space between two separate things
+LABEL_H = 0.36
+FONT = "Inter"
+MONO = "DejaVu Sans Mono"
+CARD = "#1C1C1E"
+import os as _os
+from pathlib import Path as _Path
+ICONS = _Path(_os.environ.get("EXPLAINR_ICONS") or _Path(__file__).resolve().parent / "icons.json")
+_ICON_CACHE = {}
+
+
+def icon_svg(key):
+    """Path to an icon's SVG file. Icons ship as one icons.json bundle (name -> svg text)."""
+    if not _ICON_CACHE:
+        try:
+            import json as _j
+            _ICON_CACHE.update(_j.loads(ICONS.read_text()))
+        except Exception:
+            _ICON_CACHE["_"] = ""
+    svg = _ICON_CACHE.get(key)
+    if not svg:
+        return None
+    out = _Path("/tmp/explainr-icons") / f"{key}.svg"
+    if not out.exists():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(svg)
+    return out
+
+
+def zc():
+    """Centre of the diagram zone."""
+    return np.array([ZX, (ZONE_TOP + ZONE_BOT) / 2, 0])
 
 
 # ----------------------------------------------------------------------------- text helpers
@@ -48,10 +80,11 @@ def clean(s, n=48):
     return s[:n]
 
 
-def txt(s, size=30, color=FG, weight=NORMAL, n=48):
+def txt(s, size=30, color=FG, weight=NORMAL, n=48, font=None):
     s = clean(s, n) or " "
+    f = font or FONT
     try:
-        return Text(s, font_size=size, color=color, weight=weight)
+        return Text(s, font_size=size, color=color, weight=weight, font=f)
     except Exception:
         return Text(re.sub(r"[^\x20-\x7e]", "", s) or " ", font_size=size, color=color, weight=weight)
 
@@ -120,11 +153,11 @@ def hits(a, b, pad=GAP):
 
 def in_zone(m, top=ZONE_TOP, bot=ZONE_BOT):
     l, r, b, t = box(m)
-    return l >= -MAXW / 2 - 0.05 and r <= MAXW / 2 + 0.05 and b >= bot - 0.05 and t <= top + 0.05
+    return l >= ZX - MAXW / 2 - 0.05 and r <= ZX + MAXW / 2 + 0.05 and b >= bot - 0.05 and t <= top + 0.05
 
 
 def make_label(text, color=FG):
-    t = txt(text, 26, color, n=28)
+    t = txt(text, 26, color, weight=MEDIUM, n=28)
     t.scale_to_fit_height(LABEL_H) if t.height > LABEL_H else None
     bg = BackgroundRectangle(t, color=BG, fill_opacity=0.92, buff=0.07, stroke_width=0)
     g = VGroup(bg, t)
@@ -494,14 +527,24 @@ class Nodes(Visual):
         w, h = max(rs) - min(ls), max(ts) - min(bs)
         cu = np.array([(max(rs) + min(ls)) / 2, (max(ts) + min(bs)) / 2, 0])
         # room kept free for label slots: above/below for rows, beside for stacks and trees, around for rings
-        room_w, room_h = {"row": (0.2, 2 * (LABEL_H + 0.3)), "stack": (5.6, 0.1), "tree": (4.0, 0.2),
-                          "cycle": (4.4, 2 * (LABEL_H + 0.3)), "network": (4.4, 2 * (LABEL_H + 0.3))}[self.kind]
+        room_w, room_h = self.room()
         idx_room = 0.5 if self.indices else 0
         avail_w = MAXW - room_w
         avail_h = (ZONE_TOP - ZONE_BOT) - room_h - idx_room
-        k = min(avail_w / max(w, 1e-3), avail_h / max(h, 1e-3), 1.3)
-        center = np.array([0, (ZONE_TOP + ZONE_BOT) / 2 + (idx_room / 2 if self.indices else 0), 0])
+        k = min(avail_w / max(w, 1e-3), avail_h / max(h, 1e-3), self.kmax())
+        center = zc() + np.array([0, (idx_room / 2 if self.indices else 0) + self.lift(), 0])
         return k, cu, center
+
+    def room(self):
+        lab = 2 * (LABEL_H + 0.3)
+        return {"row": (0.2, lab), "stack": (4.6, 0.1), "tree": (2.6, 0.2),
+                "cycle": (3.6, lab), "network": (3.6, lab)}[self.kind]
+
+    def kmax(self):
+        return 1.6
+
+    def lift(self):
+        return 0.0
 
     def screen(self, pos, k, cu, center):
         return {i: center + k * (p - cu) for i, p in pos.items()}
@@ -559,6 +602,13 @@ class Nodes(Visual):
         return out
 
     def build(self):
+        self.placeholder = None
+        if not self.nodes:  # an empty stack / queue / list that fills up through push and add steps
+            ph = RoundedRectangle(width=2.4, height=1.0, corner_radius=0.16, color=DIM, stroke_width=2)
+            ph.set_stroke(opacity=0.6)
+            t = txt("empty", 28, DIM)
+            self.placeholder = VGroup(DashedVMobject(ph, num_dashes=28), t.move_to(ph)).move_to(zc())
+            return [FadeIn(self.placeholder)]
         pos = self.layout()
         self.k, cu, center = self.fit_scale(pos)
         sp = self.screen(pos, self.k, cu, center)
@@ -577,6 +627,14 @@ class Nodes(Visual):
 
     def relayout(self, entering=(), leaving=()):
         """Animate everything to the new layout. entering: node ids that fade in, leaving: mobs that fade out."""
+        if getattr(self, "placeholder", None) is not None:
+            self.sc.play(FadeOut(self.placeholder), run_time=0.25)
+            self.placeholder = None
+        if not self.nodes:
+            if leaving:
+                self.sc.play(*[FadeOut(m) for m in leaving], *[FadeOut(m) for m in self.edge_mobs], run_time=0.4)
+            self.edge_mobs = []
+            return
         pos = self.layout()
         k_new, cu, center = self.fit_scale(pos)
         sp = self.screen(pos, k_new, cu, center)
@@ -619,7 +677,7 @@ class Nodes(Visual):
     def label_sides(self, t, side):
         if self.kind in ("cycle", "network"):
             n = self.node(t)
-            c = np.array([0, (ZONE_TOP + ZONE_BOT) / 2, 0])
+            c = zc()
             d = unit(n["mob"].get_center() - c) if n else UP
             return [d, rotate_vector(d, 0.6), rotate_vector(d, -0.6)]
         if self.kind == "stack":
@@ -711,16 +769,28 @@ class Nodes(Visual):
                 self.extra_edges.append((n["id"], e))
         else:
             last = len(self.nodes) - (1 if self.nodes and self.nodes[-1]["plain"] else 0)
-            at = as_int(st.get("at"), last)
+            at = as_int(st.get("at"), 0 if self.kind == "stack" else last)
             at = max(0, min(at, last))
             n = self.add_node({"text": text}, index=at)
         self.relayout(entering=(n["id"],))
         self.op_highlight({"target": n["id"], "color": st.get("color", "good")})
 
+    def op_push(self, st):  # stack: onto the top; row / queue: at the back
+        self.op_add({**st, "text": st.get("text", st.get("value")), "at": 0 if self.kind == "stack" else None})
+
+    op_enqueue = op_push
+
+    def op_pop(self, st):  # stack: the top; row / queue: the front
+        real = [n for n in self.nodes if not n["plain"]]
+        if real:
+            self.op_remove({"target": real[0]["id"]})
+
+    op_dequeue = op_pop
+
     def op_remove(self, st):
         nid = self.find(st.get("target"))
         n = self.node(nid)
-        if not n or len(self.nodes) <= 1:
+        if not n:
             return
         anim = self.set_color(nid, BAD)
         if anim:
@@ -869,8 +939,8 @@ class Plot(Visual):
             lg.next_to(group, RIGHT, buff=0.6).align_to(group, UP)
             group.add(lg)
             self.legend = lg
-        group.move_to(np.array([0, (ZONE_TOP + ZONE_BOT) / 2, 0]))
         fit(group, w=MAXW, h=ZONE_TOP - ZONE_BOT)
+        group.move_to(zc())
         self.extra = [xl, yl]
         anims = [Create(self.axes, run_time=1.2), FadeIn(xl), FadeIn(yl)]
         self.drawn = set()
@@ -989,7 +1059,7 @@ class Bars(Visual):
         base = ZONE_BOT + 0.55
         top_room = ZONE_TOP - 0.45 - base
         vmax = max([abs(it["value"]) for it in self.items] + [1e-6])
-        x0 = -slot * (n - 1) / 2
+        x0 = ZX - slot * (n - 1) / 2
         return slot, bw, base, top_room, vmax, x0
 
     def bar_for(self, i, v):
@@ -1011,7 +1081,7 @@ class Bars(Visual):
             fit(cat, w=slot * 0.95, h=0.34)
             cat.next_to(np.array([b.get_center()[0], base, 0]), DOWN, buff=0.15)
             self.bars.append(b); self.vals.append(val); self.cats.append(cat)
-        self.axis = Line(np.array([x0 - slot / 2, base, 0]), np.array([-x0 + slot / 2, base, 0]), color=DIM, stroke_width=2)
+        self.axis = Line(np.array([x0 - slot / 2, base, 0]), np.array([2 * ZX - x0 + slot / 2, base, 0]), color=DIM, stroke_width=2)
         return [Create(self.axis), LaggedStart(*[GrowFromEdge(b, DOWN) for b in self.bars], lag_ratio=0.12, run_time=1.2),
                 FadeIn(VGroup(*self.cats)), FadeIn(VGroup(*self.vals))]
 
@@ -1089,11 +1159,11 @@ class Reveal(Visual):
     def build(self):
         s = self.spec
         zone_h = ZONE_TOP - ZONE_BOT
-        center = np.array([0, (ZONE_TOP + ZONE_BOT) / 2, 0])
+        center = zc()
         if self.kind == "equation":
-            lines = [tex(l, size=60) for l in s.get("lines", [])[:4]]
+            lines = [tex(l, size=64) if looks_tex(l) else txt(l, 36, FG, n=60) for l in s.get("lines", [])[:5]]
             for l in lines:
-                fit(l, w=MAXW - 1, h=0.85)
+                fit(l, w=MAXW - 1, h=0.8)
             g = VGroup(*lines).arrange(DOWN, buff=0.45)
             fit(g, w=MAXW - 1, h=zone_h - 0.2)
             g.move_to(center)
@@ -1105,14 +1175,18 @@ class Reveal(Visual):
             self.col_points = []
             for side in ("left", "right"):
                 c = s.get(side) or {}
-                head = txt(c.get("title", ""), 32, FG, weight=BOLD, n=24)
-                pts = [txt(p, 26, FG, n=34) for p in (c.get("points") or [])[:4]]
-                body = VGroup(head, *pts).arrange(DOWN, buff=0.32, aligned_edge=LEFT)
-                head.set_x(body.get_x())
-                fit(body, w=5.2)
-                card = RoundedRectangle(width=5.8, height=max(body.height + 0.7, 2.0), corner_radius=0.2,
-                                        color=LINE, stroke_width=2).set_fill("#1C1C1E", 1)
-                body.move_to(card)
+                cw = (MAXW - 0.6) / 2
+                head = txt(c.get("title", ""), 38, FG, weight=SEMIBOLD, n=24)
+                pts = []
+                for p in (c.get("points") or [])[:4]:
+                    d = Dot(radius=0.06, color=ACC)
+                    pts.append(VGroup(d, txt(p, 30, FG, n=36)).arrange(RIGHT, buff=0.22))
+                body = VGroup(head, *pts).arrange(DOWN, buff=0.4, aligned_edge=LEFT)
+                fit(body, w=cw - 0.9)
+                card = RoundedRectangle(width=cw, height=ZONE_TOP - ZONE_BOT - 0.2, corner_radius=0.24,
+                                        color="#3A3A3C", stroke_width=1.5).set_fill(CARD, 1)
+                body.move_to(card).align_to(card, UP).shift(DOWN * 0.45)
+                head.set_x(card.get_x())
                 cols.append(VGroup(card, body))
                 self.col_points.append(pts)
             g = VGroup(*cols).arrange(RIGHT, buff=0.6, aligned_edge=UP)
@@ -1136,10 +1210,10 @@ class Reveal(Visual):
         # bullets
         rows = []
         for p in s.get("points", [])[:4]:
-            dot = Dot(radius=0.07, color=ACC)
-            t = txt(p, 30, FG, n=46)
-            rows.append(VGroup(dot, t).arrange(RIGHT, buff=0.3))
-        g = VGroup(*rows).arrange(DOWN, buff=0.45, aligned_edge=LEFT)
+            dot = Dot(radius=0.08, color=ACC)
+            t = txt(p, 36, FG, n=52)
+            rows.append(VGroup(dot, t).arrange(RIGHT, buff=0.32))
+        g = VGroup(*rows).arrange(DOWN, buff=0.6, aligned_edge=LEFT)
         fit(g, w=MAXW - 1, h=zone_h - 0.2)
         g.move_to(center)
         self.pieces = list(g)
@@ -1179,36 +1253,578 @@ class Reveal(Visual):
     op_label = lambda self, st: self.sc.say(st.get("text"))
 
 
-KINDS = {"row": Nodes, "stack": Nodes, "cycle": Nodes, "tree": Nodes, "network": Nodes,
-         "plot": Plot, "bars": Bars, "equation": Reveal, "compare": Reveal, "bullets": Reveal}
+# ----------------------------------------------------------------------------- array (DSA)
+class Array(Nodes):
+    """Array cells with indices, named pointers (i, j, left, right...), a sliding window and persistent marks."""
+
+    def __init__(self, sc, spec):
+        spec = dict(spec, kind="row", style="cells", indices=spec.get("indices", True))
+        super().__init__(sc, spec)
+        self.pointers = {}     # name -> {"nid", "mob", "color", "level"}
+        self.window = None     # {"a", "b", "mob"}
+        self.marks = {}        # nid -> color
+
+    def room(self):
+        return (0.4, LABEL_H + 0.35 + 1.5)
+
+    def lift(self):
+        return 0.55
+
+    def kmax(self):
+        return 1.35
+
+    def label_sides(self, t, side):
+        return ["top"]
+
+    def ptr_mob(self, name, nid, color, level):
+        cell = self.mob_of(nid)
+        idx = next((m for i, m in enumerate(self.index_mobs) if self.nodes[i]["id"] == nid), None) if self.index_mobs else None
+        top = (idx.get_bottom()[1] if idx is not None else cell.get_bottom()[1]) - 0.08
+        length = 0.55 + level * 0.5
+        x = cell.get_center()[0]
+        ar = Arrow(np.array([x, top - length, 0]), np.array([x, top, 0]), buff=0, color=color, stroke_width=5,
+                   tip_length=0.2, max_tip_length_to_length_ratio=0.5)
+        lab = txt(name, 26, color, weight=SEMIBOLD, n=8)
+        lab.next_to(ar, DOWN, buff=0.06)
+        return VGroup(ar, lab)
+
+    def op_pointer(self, st):
+        name = clean(st.get("name") or st.get("text") or "i", 8)
+        nid = self.find(st.get("target", st.get("at")))
+        if not nid:
+            return
+        p = self.pointers.get(name)
+        if p is None:
+            level = len(self.pointers) % 2
+            color = PALETTE[(len(self.pointers) + 1) % len(PALETTE)]
+            m = self.ptr_mob(name, nid, color, level)
+            self.pointers[name] = {"nid": nid, "mob": m, "color": color, "level": level}
+            self.sc.play(GrowFromEdge(m, DOWN), run_time=0.5)
+        else:
+            new = self.ptr_mob(name, nid, p["color"], p["level"])
+            p["nid"] = nid
+            self.sc.play(Transform(p["mob"], new), run_time=0.55)
+
+    op_move = op_pointer
+
+    def win_mob(self, a, b):
+        ia = next(i for i, n in enumerate(self.nodes) if n["id"] == a)
+        ib = next(i for i, n in enumerate(self.nodes) if n["id"] == b)
+        if ia > ib:
+            ia, ib = ib, ia
+        g = VGroup(*[self.nodes[i]["mob"] for i in range(ia, ib + 1)])
+        return SurroundingRectangle(g, buff=0.07, color=HOT, stroke_width=5, corner_radius=0.1)
+
+    def op_window(self, st):
+        a, b = self.find(st.get("from")), self.find(st.get("to"))
+        if not a or not b:
+            return
+        new = self.win_mob(a, b)
+        if self.window is None:
+            self.window = {"a": a, "b": b, "mob": new}
+            self.sc.play(Create(new), run_time=0.6)
+        else:
+            self.window.update(a=a, b=b)
+            self.sc.play(Transform(self.window["mob"], new), run_time=0.6)
+
+    def op_mark(self, st):
+        ids = [self.find(t) for t in (st.get("targets") or [st.get("target")])]
+        color = COLORS.get(str(st.get("color", "good")).lower(), GOOD)
+        anims = []
+        for i in ids:
+            if i:
+                self.marks[i] = color
+                a = self.set_color(i, color)
+                if a:
+                    anims.append(a)
+        if anims:
+            self.sc.play(*anims, run_time=0.5)
+
+    def set_color(self, nid, color):
+        if color is None and nid in self.marks:
+            color = self.marks[nid]
+        return super().set_color(nid, color)
+
+    def obstacles(self):
+        out = super().obstacles() + [p["mob"] for p in self.pointers.values()]
+        if self.window:
+            out.append(self.window["mob"])
+        return out
+
+    def relayout(self, entering=(), leaving=()):
+        extras = [p["mob"] for p in self.pointers.values()] + ([self.window["mob"]] if self.window else [])
+        if extras:
+            self.sc.play(*[FadeOut(m) for m in extras], run_time=0.25)
+        super().relayout(entering, leaving)
+        alive = {n["id"] for n in self.nodes}
+        back = []
+        for name, p in list(self.pointers.items()):
+            if p["nid"] not in alive:
+                self.pointers.pop(name)
+                continue
+            p["mob"] = self.ptr_mob(name, p["nid"], p["color"], p["level"])
+            back.append(FadeIn(p["mob"]))
+        if self.window:
+            if self.window["a"] in alive and self.window["b"] in alive:
+                self.window["mob"] = self.win_mob(self.window["a"], self.window["b"])
+                back.append(Create(self.window["mob"]))
+            else:
+                self.window = None
+        if back:
+            self.sc.play(*back, run_time=0.4)
+
+
+# ----------------------------------------------------------------------------- grid / matrix / DP table
+class Grid(Visual):
+    def __init__(self, sc, spec):
+        super().__init__(sc, spec)
+        rows = spec.get("rows") or []
+        if not rows:
+            r, c = (spec.get("size") or [3, 3])[:2]
+            rows = [["" for _ in range(int(c))] for _ in range(int(r))]
+        self.data = [[clean(x, 6) for x in row][:10] for row in rows][:8]
+        self.nc = max(len(r) for r in self.data)
+        for r in self.data:
+            r += [""] * (self.nc - len(r))
+        self.nr = len(self.data)
+        self.rl = [clean(x, 6) for x in (spec.get("row_labels") or [])][: self.nr]
+        self.cl = [clean(x, 6) for x in (spec.get("col_labels") or [])][: self.nc]
+        self.hl = set()
+        self.marks = {}
+        self.extra = []
+
+    def build(self):
+        head = 0.7
+        zone_h = ZONE_TOP - ZONE_BOT - 0.4
+        cs = min(1.15, (MAXW - (head if self.rl else 0) - 0.4) / self.nc, (zone_h - (head if self.cl else 0)) / self.nr)
+        self.cs = cs
+        self.cells, self.texts = [], []
+        g = VGroup()
+        for r in range(self.nr):
+            row_c, row_t = [], []
+            for c in range(self.nc):
+                sq = Square(cs, color=LINE, stroke_width=2.5).set_fill(BG, 1)
+                sq.move_to(np.array([c * cs, -r * cs, 0]))
+                t = txt(self.data[r][c], 30, FG, n=6)
+                fit(t, w=cs * 0.78, h=cs * 0.45)
+                t.move_to(sq)
+                row_c.append(sq); row_t.append(t)
+                g.add(sq, t)
+            self.cells.append(row_c); self.texts.append(row_t)
+        heads = VGroup()
+        for c, l in enumerate(self.cl):
+            t = txt(l, 24, DIM, n=6); fit(t, w=cs * 0.9, h=0.32)
+            t.next_to(self.cells[0][c], UP, buff=0.14); heads.add(t)
+        for r, l in enumerate(self.rl):
+            t = txt(l, 24, DIM, n=6); fit(t, w=head - 0.1, h=0.32)
+            t.next_to(self.cells[r][0], LEFT, buff=0.16); heads.add(t)
+        self.group = VGroup(g, heads)
+        self.group.move_to(zc())
+        self.heads = heads
+        return [LaggedStart(*[FadeIn(VGroup(self.cells[r][c], self.texts[r][c]), scale=0.92)
+                              for r in range(self.nr) for c in range(self.nc)], lag_ratio=0.02, run_time=1.2),
+                FadeIn(heads)]
+
+    def obstacles(self):
+        return [self.group] + self.extra
+
+    def rc(self, v):
+        try:
+            r, c = int(v[0]), int(v[1])
+            if 0 <= r < self.nr and 0 <= c < self.nc:
+                return r, c
+        except Exception:
+            pass
+        return None
+
+    def cells_of(self, st):
+        raw = st.get("cells") or st.get("targets") or ([st.get("cell") or st.get("target")])
+        out = []
+        for v in raw or []:
+            if isinstance(v, (list, tuple)):
+                p = self.rc(v)
+                if p:
+                    out.append(p)
+        return out[:20]
+
+    def paint(self, p, color):
+        sq = self.cells[p[0]][p[1]]
+        if color is None:
+            color = self.marks.get(p)
+        if color is None:
+            return sq.animate.set_stroke(LINE, width=2.5).set_fill(BG, 1)
+        return sq.animate.set_stroke(color, width=5).set_fill(color, 0.22)
+
+    def op_highlight(self, st):
+        ps = self.cells_of(st)
+        color = COLORS.get(str(st.get("color", "")).lower(), HOT)
+        anims = [self.paint(p, None) for p in self.hl - set(ps)] + [self.paint(p, color) for p in ps]
+        self.hl = set(ps)
+        if anims:
+            self.sc.play(*anims, run_time=0.5)
+
+    def op_trace(self, st):
+        color = COLORS.get(str(st.get("color", "")).lower(), HOT)
+        prev = None
+        for p in self.cells_of(st)[:12]:
+            anims = [self.paint(p, color)]
+            if prev:
+                anims.append(self.paint(prev, None))
+            self.sc.play(*anims, run_time=0.35)
+            prev = p
+        self.hl = {prev} if prev else set()
+
+    def op_mark(self, st):
+        color = COLORS.get(str(st.get("color", "good")).lower(), GOOD)
+        anims = []
+        for p in self.cells_of(st):
+            self.marks[p] = color
+            anims.append(self.paint(p, color))
+        if anims:
+            self.sc.play(*anims, run_time=0.5)
+
+    def op_set(self, st):
+        ps = self.cells_of(st)
+        if not ps:
+            return
+        r, c = ps[0]
+        new = txt(st.get("text", st.get("value", "")), 30, FG, n=6)
+        fit(new, w=self.cs * 0.78, h=self.cs * 0.45)
+        new.move_to(self.cells[r][c])
+        old = self.texts[r][c]
+        self.sc.play(self.paint((r, c), HOT), Transform(old, new), run_time=0.55)
+        self.sc.play(self.paint((r, c), None), run_time=0.25)
+
+    op_change = op_set
+
+    def op_arrow(self, st):
+        a, b = self.rc(st.get("from") or []), self.rc(st.get("to") or [])
+        if not a or not b:
+            return
+        ar = Arrow(self.cells[a[0]][a[1]].get_center(), self.cells[b[0]][b[1]].get_center(), buff=self.cs * 0.3,
+                   color=ACC, stroke_width=5, tip_length=0.18)
+        self.extra.append(ar)
+        self.sc.play(GrowArrow(ar), run_time=0.5)
+
+    def op_label(self, st):
+        self.sc.say(st.get("text"))
+
+
+# ----------------------------------------------------------------------------- icon scenes (general topics)
+def icon_mob(name, size=1.0, color=FG):
+    key = re.sub(r"[^a-z\-]", "", str(name or "").lower())
+    path = icon_svg(key)
+    if path is None:
+        alias = {"user": "person", "human": "person", "man": "person", "woman": "person", "client": "laptop",
+                 "users": "people", "team": "people", "db": "database", "storage": "disk", "internet": "globe",
+                 "web": "browser", "website": "browser", "email": "mail", "message": "message", "money": "money",
+                 "processor": "cpu", "ram": "memory", "earth": "planet", "plant": "sprout", "bulb": "idea"}.get(key)
+        path = icon_svg(alias) if alias else None
+    if path is not None:
+        try:
+            m = SVGMobject(str(path), stroke_color=color, stroke_width=4, fill_opacity=0)
+            m.scale_to_fit_height(size)
+            return m
+        except Exception:
+            pass
+    c = Circle(radius=size / 2, color=color, stroke_width=4)
+    t = txt(str(name or "?")[:1].upper(), 34, color, weight=SEMIBOLD)
+    fit(t, h=size * 0.45)
+    return VGroup(c, t.move_to(c))
+
+
+class Icons(Nodes):
+    """Entities drawn as icons with a caption (person, server, database, phone...), linked by arrows."""
+
+    def __init__(self, sc, spec):
+        items = [x if isinstance(x, dict) else {"text": x} for x in (spec.get("items") or [])][:6]
+        kind = "row" if len(items) <= 4 and not spec.get("edges") else "network"
+        edges = spec.get("edges") or []
+        spec = dict(spec, kind=kind, style="boxes", items=items, edges=edges,
+                    arrows=spec.get("arrows", True))
+        super().__init__(sc, spec)
+        self.packets = []
+
+    def add_node(self, it, plain=False, index=None):
+        n = super().add_node(it, plain, index)
+        n["icon"] = (it.get("icon") if isinstance(it, dict) else None) or n["text"]
+        mob, w, h = self.icon_node(n["icon"], n["text"])
+        n.update(mob=mob, w=w, h=h)
+        return n
+
+    def icon_node(self, icon, text):
+        ic = icon_mob(icon, 1.15)
+        cap = txt(text, 28, FG, weight=MEDIUM, n=16)
+        fit(cap, w=2.6, h=0.42)
+        cap.next_to(ic, DOWN, buff=0.2)
+        g = VGroup(ic, cap)
+        g.shape, g.label_t, g.icon = ic, cap, ic
+        return g, max(1.8, cap.width + 0.3), g.height
+
+    def make_mob(self, text, plain=False):
+        return self.icon_node(text, text)
+
+    def room(self):
+        lab = 2 * (LABEL_H + 0.3)
+        return (0.6, lab) if self.kind == "row" else (2.4, lab)
+
+    def kmax(self):
+        return 1.25
+
+    def layout(self):
+        pos = super().layout()
+        if self.kind == "row":  # icons need breathing room between them
+            for i, nd in enumerate(self.nodes):
+                pos[nd["id"]] = pos[nd["id"]] + np.array([i * 1.1, 0, 0])
+        return pos
+
+    def boundary(self, m, d):
+        ic = getattr(m, "icon", m)
+        c = ic.get_center()
+        r = max(ic.width, ic.height) / 2 + 0.15
+        return c + d * r
+
+    def edge_points(self, a, b):
+        ma, mb = self.mob_of(a), self.mob_of(b)
+        pa, pb = ma.icon.get_center(), mb.icon.get_center()
+        d = unit(pb - pa)
+        return self.boundary(ma, d), self.boundary(mb, -d)
+
+    def set_color(self, nid, color):
+        n = self.node(nid)
+        if not n:
+            return None
+        return n["mob"].icon.animate.set_stroke(color or FG, width=5 if color else 4)
+
+    def op_send(self, st):
+        a, b = self.find(st.get("from")), self.find(st.get("to"))
+        if not a or not b or a == b:
+            return
+        s, e = self.edge_points(a, b)
+        color = COLORS.get(str(st.get("color", "")).lower(), HOT)
+        dot = Dot(s, radius=0.12, color=color)
+        text = clean(st.get("text"), 20)
+        lab = make_label(text, color) if text else None
+        if lab:
+            lab.next_to(dot, UP, buff=0.12)
+            lab.add_updater(lambda m: m.next_to(dot, UP, buff=0.12))
+            self.sc.add(lab)
+        self.sc.play(FadeIn(dot, scale=0.5), run_time=0.25)
+        self.sc.play(dot.animate.move_to(e), run_time=1.0, rate_func=smooth)
+        out = [FadeOut(dot)]
+        if lab:
+            lab.clear_updaters()
+            out.append(FadeOut(lab))
+        self.sc.play(*out, self.set_color(b, color), run_time=0.35)
+        self.sc.play(self.set_color(b, None), run_time=0.25)
+
+
+# ----------------------------------------------------------------------------- side panel (code / hashmap / variables / stack)
+PANEL_X, PANEL_W = 4.25, 4.7
+
+
+class Panel:
+    def __init__(self, sc, spec):
+        global PANEL_X, PANEL_W
+        self.sc = sc
+        self.kind = spec.get("kind", "vars")
+        if self.kind == "code":  # code needs room to stay readable
+            longest = max([len(str(x)) for x in (spec.get("items") or [])] + [20])
+            PANEL_W = min(6.8, max(4.7, 0.15 * longest + 1.0))
+            PANEL_X = FULL_W / 2 - PANEL_W / 2 + 0.05
+        self.title = clean(spec.get("title") or {"code": "Code", "map": "HashMap", "vars": "State", "stack": "Stack"}.get(self.kind, ""), 30)
+        self.items = list(spec.get("items") or [])      # map: [[k, v]], vars: [[name, value]], stack: [v], code: [line]
+        self.rows = []
+        self.bar = None
+
+    def frame(self):
+        top, bot = ZONE_TOP, ZONE_BOT - 0.05
+        card = RoundedRectangle(width=PANEL_W, height=top - bot, corner_radius=0.22, stroke_width=1.5,
+                                color="#3A3A3C").set_fill(CARD, 1)
+        card.move_to(np.array([PANEL_X, (top + bot) / 2, 0]))
+        head = txt(self.title, 24, DIM, weight=SEMIBOLD, n=30)
+        fit(head, w=PANEL_W - 0.6)
+        head.move_to(card.get_corner(UL) + np.array([0.3 + head.width / 2, -0.36, 0]))
+        self.card, self.head = card, head
+        self.top_y = card.get_top()[1] - 1.0
+        self.left_x = card.get_left()[0] + 0.3
+        return [FadeIn(card), FadeIn(head)]
+
+    def row_y(self, i, h=0.52):
+        return self.top_y - i * h
+
+    # ---- code
+    def code_rows(self):
+        out = []
+        n = len(self.items[:12])
+        h = min(0.46, (self.top_y - ZONE_BOT - 0.3) / max(n, 1))
+        for i, line in enumerate(self.items[:12]):
+            raw = str(line).replace("\t", "  ")[:46]
+            indent = len(raw) - len(raw.lstrip(" "))
+            num = txt(str(i + 1), 18, "#636366", font=MONO)
+            body = txt(raw.strip() or " ", 21, FG, n=46, font=MONO)
+            kw = re.findall(r"\b(def|for|while|if|elif|else|return|in|and|or|not|class|int|let|const|function|new|null|None|True|False)\b", raw)
+            if kw:
+                body = Text(raw.strip(), font=MONO, font_size=21, color=FG,
+                            t2c={k: "#FF79C6" if k not in ("None", "True", "False", "null") else "#BD93F9" for k in set(kw)})
+            fit(body, w=PANEL_W - 1.0 - indent * 0.12)
+            y = self.top_y - i * h
+            num.move_to(np.array([self.left_x + 0.12, y, 0]))
+            body.move_to(np.array([self.left_x + 0.45 + indent * 0.12 + body.width / 2, y, 0]))
+            out.append(VGroup(num, body))
+        self.line_h = h
+        return out
+
+    def kv_row(self, a, b, sep="→"):
+        k = txt(a, 26, FG, weight=MEDIUM, n=12)
+        s = txt(sep, 24, DIM)
+        v = txt(b, 26, ACC if sep == "→" else HOT, weight=MEDIUM, n=14)
+        g = VGroup(k, s, v).arrange(RIGHT, buff=0.22)
+        fit(g, w=PANEL_W - 0.7, h=0.4)
+        return g
+
+    def place(self, g, i):
+        g.move_to(np.array([self.left_x + g.width / 2 + 0.05, self.row_y(i), 0]))
+        return g
+
+    def stack_box(self, v, i):
+        t = txt(v, 26, FG, weight=MEDIUM, n=12)
+        fit(t, w=PANEL_W - 1.4, h=0.36)
+        r = RoundedRectangle(width=PANEL_W - 0.9, height=0.5, corner_radius=0.1, color=LINE, stroke_width=2).set_fill(BG, 1)
+        g = VGroup(r, t.move_to(r))
+        g.move_to(np.array([PANEL_X, ZONE_BOT + 0.35 + i * 0.58, 0]))
+        return g
+
+    def build(self):
+        anims = self.frame()
+        if self.kind == "code":
+            self.rows = self.code_rows()
+        elif self.kind in ("map", "vars"):
+            sep = "→" if self.kind == "map" else "="
+            self.rows = [self.place(self.kv_row(*(list(it) + ["", ""])[:2], sep=sep), i)
+                         for i, it in enumerate(self.items[:8]) if isinstance(it, (list, tuple))]
+        elif self.kind == "stack":
+            self.rows = [self.stack_box(v, i) for i, v in enumerate(self.items[:7])]
+        if self.rows:
+            anims.append(LaggedStart(*[FadeIn(r) for r in self.rows], lag_ratio=0.05))
+        return anims
+
+    def mobs(self):
+        return [self.card]
+
+    def flash(self, g):
+        bg = SurroundingRectangle(g, buff=0.08, color=HOT, stroke_width=0, corner_radius=0.08).set_fill(HOT, 0.22)
+        self.sc.play(FadeIn(bg), run_time=0.25)
+        self.sc.play(FadeOut(bg), run_time=0.45)
+
+    def run(self, st):
+        op = st.get("op")
+        if op == "line" and self.kind == "code":
+            return self.line(st.get("target", st.get("line")))
+        if self.kind in ("map", "vars") and op in ("put", "var", "set_var", "get", "del"):
+            key = clean(st.get("key", st.get("name", st.get("target"))), 12)
+            keys = [clean(it[0], 12) for it in self.items]
+            if op == "get":
+                if key in keys:
+                    self.flash(self.rows[keys.index(key)])
+                return
+            if op == "del":
+                if key in keys:
+                    i = keys.index(key)
+                    self.items.pop(i)
+                    gone = self.rows.pop(i)
+                    moves = [r.animate.move_to(np.array([r.get_center()[0], self.row_y(j), 0])) for j, r in enumerate(self.rows)]
+                    self.sc.play(FadeOut(gone), *moves, run_time=0.5)
+                return
+            val = clean(st.get("value", st.get("text")), 14)
+            sep = "→" if self.kind == "map" else "="
+            if key in keys:
+                i = keys.index(key)
+                self.items[i] = [key, val]
+                new = self.place(self.kv_row(key, val, sep), i)
+                self.sc.play(Transform(self.rows[i], new), run_time=0.5)
+                self.flash(self.rows[i])
+            elif len(self.rows) < 8:
+                self.items.append([key, val])
+                g = self.place(self.kv_row(key, val, sep), len(self.rows))
+                self.rows.append(g)
+                self.sc.play(FadeIn(g, shift=LEFT * 0.2), run_time=0.5)
+            return
+        if self.kind == "stack" and op in ("push", "pop"):
+            if op == "push" and len(self.rows) < 7:
+                v = clean(st.get("text", st.get("value")), 12)
+                g = self.stack_box(v, len(self.rows))
+                self.items.append(v)
+                self.rows.append(g)
+                self.sc.play(FadeIn(g, shift=DOWN * 0.4), run_time=0.5)
+            elif op == "pop" and self.rows:
+                g = self.rows.pop()
+                self.items.pop()
+                self.sc.play(g.animate.set_stroke(HOT).shift(UP * 0.3).set_opacity(0), run_time=0.5)
+            return
+
+    def line(self, n):
+        i = as_int(n)
+        if i is None or not (1 <= i <= len(self.rows)) or self.kind != "code":
+            return
+        row = self.rows[i - 1]
+        y = row.get_center()[1]
+        new = Rectangle(width=PANEL_W - 0.2, height=self.line_h * 0.95, stroke_width=0).set_fill(ACC, 0.22)
+        new.move_to(np.array([PANEL_X, y, 0]))
+        if self.bar is None:
+            self.bar = new
+            self.sc.bring_to_back(self.bar)
+            self.sc.bring_to_back(self.card)
+            self.sc.play(FadeIn(self.bar), run_time=0.3)
+        else:
+            self.sc.play(self.bar.animate.move_to(new), run_time=0.3)
+
+
+PANEL_OPS = {"line", "put", "var", "set_var", "get", "del", "push", "pop"}
+
+
+KINDS = {"row": Nodes, "stack": Nodes, "cycle": Nodes, "tree": Nodes, "network": Nodes, "array": Array,
+         "grid": Grid, "icons": Icons, "plot": Plot, "bars": Bars, "equation": Reveal, "compare": Reveal, "bullets": Reveal}
 
 
 # ----------------------------------------------------------------------------- the scene
 class Lesson(Scene):
     def construct(self):
+        global MAXW, ZX
         spec = SPEC  # noqa: F821  (written by main.py)
         self.title = None
         self.note_mob = None
-        t = txt(spec.get("title", ""), 40, FG, weight=BOLD, n=44)
-        fit(t, w=MAXW - 1, h=0.62)
-        t.move_to(UP * TITLE_Y)
-        self.title = t
-
+        self.panel = None
         v = spec.get("visual") or {"kind": "bullets", "points": [spec.get("title", "")]}
         kind = v.get("kind") if v.get("kind") in KINDS else "bullets"
         v["kind"] = kind
+        pspec = spec.get("panel") if isinstance(spec.get("panel"), dict) else None
+        if pspec and kind not in ("compare",):
+            self.panel = Panel(self, pspec)
+            MAXW, ZX = FULL_W - PANEL_W - 0.5, -FULL_W / 2 + (FULL_W - PANEL_W - 0.5) / 2
+
+        t = txt(spec.get("title", ""), 42, FG, weight=SEMIBOLD, n=48)
+        fit(t, w=FULL_W - 1, h=0.62)
+        t.move_to(UP * TITLE_Y)
+        self.title = t
+        heads = [t]
+        kick = clean(spec.get("kicker"), 40)
+        if kick:
+            k = txt(kick.upper(), 18, ACC, weight=SEMIBOLD, n=40)
+            k.move_to(UP * 3.82)
+            heads.append(k)
+            t.shift(DOWN * 0.06)
+
         self.vis = KINDS[kind](self, v)
-        steps = [s for s in spec.get("steps", []) if isinstance(s, dict)][:10]
+        steps = [s for s in spec.get("steps", []) if isinstance(s, dict)][:16]
         if kind in ("bullets", "equation", "compare") and not any(s.get("op") == "next" for s in steps):
             steps = [{"op": "next"} for _ in range(10)] + steps
         if kind == "plot" and not any(s.get("op") == "draw" for s in steps):
             steps = [{"op": "draw", "f": i} for i in range(len(self.vis.fns))] + steps
         intro = self.vis.build()
         if kind in ("bullets", "equation", "compare"):
-            # one "next" per remaining piece is enough
             need = len(self.vis.pieces) - self.vis.shown
-            nexts = 0
-            kept = []
+            nexts, kept = 0, []
             for s in steps:
                 if s.get("op") == "next":
                     if nexts >= need:
@@ -1218,41 +1834,52 @@ class Lesson(Scene):
             steps = kept
 
         target = float(spec.get("duration", 12))
+        timed = any(isinstance(s.get("at"), (int, float)) for s in steps)
         n = max(len(steps), 1)
-        busy = 2.0 + n * 1.1
-        pause = max(0.35, min(2.2, (target - busy - 1.0) / (n + 1)))
+        pause = max(0.35, min(3.0, (target - 3.0 - n * 1.1) / (n + 1)))
 
-        self.play(Write(t), run_time=0.8)
-        self.play(*intro, run_time=1.4)
-        self.wait(pause)
+        self.play(*[FadeIn(h, shift=DOWN * 0.1) for h in heads], run_time=0.6)
+        if self.panel:
+            self.play(*self.panel.build(), run_time=0.6)
+        self.play(*intro, run_time=1.3)
+        if not timed:
+            self.wait(pause)
         for st in steps:
+            at = st.get("at")
+            if timed and isinstance(at, (int, float)):
+                gap = at - self.renderer.time
+                if gap > 0.05:
+                    self.wait(gap)
             if st.get("note"):
                 self.say(st["note"], st.get("tex"))
             try:
-                self.vis.run(st)
+                if self.panel and st.get("line") is not None and st.get("op") != "line":
+                    self.panel.line(st["line"])
+                if self.panel and st.get("op") in PANEL_OPS and not (
+                        st.get("op") in ("push", "pop") and self.panel.kind != "stack" and hasattr(self.vis, "op_push")):
+                    self.panel.run(st)
+                else:
+                    self.vis.run(st)
             except Exception as e:  # a bad step never kills the scene
                 print("step failed:", st, e)
-            self.wait(pause)
+            if not timed:
+                self.wait(pause)
         if spec.get("takeaway"):
             self.say(spec["takeaway"])
         left = target - self.renderer.time
-        self.wait(max(1.0, left))
+        self.wait(max(0.8, left))
 
     def say(self, text, as_tex=None):
         text = str(text or "").strip()
         if not text:
             return
         use_tex = looks_tex(text) if as_tex is None else bool(as_tex)
-        m = tex(text) if use_tex else txt(text, 28, FG, n=70)
-        fit(m, w=MAXW - 0.6, h=0.5)
-        m.move_to(UP * NOTE_Y)
-        # the note line must stay clear of the diagram and above the caption band
-        for o in self.vis.everything() if hasattr(self, "vis") else []:
-            if hits(m, o, pad=0.1):
-                m.next_to(o, DOWN, buff=0.2) if o.get_bottom()[1] > SAFE_BOT + 0.6 else None
+        m = tex(text, size=42) if use_tex else txt(text, 30, FG, n=80)
+        fit(m, w=MAXW - 0.4, h=0.5)
+        m.move_to(np.array([ZX, NOTE_Y, 0]))
         if m.get_bottom()[1] < SAFE_BOT:
             m.shift(UP * (SAFE_BOT - m.get_bottom()[1]))
         if self.note_mob is not None:  # old note fully gone before the new one appears
-            self.play(FadeOut(self.note_mob), run_time=0.3)
+            self.play(FadeOut(self.note_mob), run_time=0.25)
         self.note_mob = m
-        self.play(FadeIn(m, shift=UP * 0.1), run_time=0.5)
+        self.play(FadeIn(m, shift=UP * 0.1), run_time=0.4)
