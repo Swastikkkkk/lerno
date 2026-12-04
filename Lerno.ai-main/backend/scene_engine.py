@@ -602,6 +602,13 @@ class Nodes(Visual):
         return out
 
     def build(self):
+        self.placeholder = None
+        if not self.nodes:  # an empty stack / queue / list that fills up through push and add steps
+            ph = RoundedRectangle(width=2.4, height=1.0, corner_radius=0.16, color=DIM, stroke_width=2)
+            ph.set_stroke(opacity=0.6)
+            t = txt("empty", 28, DIM)
+            self.placeholder = VGroup(DashedVMobject(ph, num_dashes=28), t.move_to(ph)).move_to(zc())
+            return [FadeIn(self.placeholder)]
         pos = self.layout()
         self.k, cu, center = self.fit_scale(pos)
         sp = self.screen(pos, self.k, cu, center)
@@ -620,6 +627,14 @@ class Nodes(Visual):
 
     def relayout(self, entering=(), leaving=()):
         """Animate everything to the new layout. entering: node ids that fade in, leaving: mobs that fade out."""
+        if getattr(self, "placeholder", None) is not None:
+            self.sc.play(FadeOut(self.placeholder), run_time=0.25)
+            self.placeholder = None
+        if not self.nodes:
+            if leaving:
+                self.sc.play(*[FadeOut(m) for m in leaving], *[FadeOut(m) for m in self.edge_mobs], run_time=0.4)
+            self.edge_mobs = []
+            return
         pos = self.layout()
         k_new, cu, center = self.fit_scale(pos)
         sp = self.screen(pos, k_new, cu, center)
@@ -754,16 +769,28 @@ class Nodes(Visual):
                 self.extra_edges.append((n["id"], e))
         else:
             last = len(self.nodes) - (1 if self.nodes and self.nodes[-1]["plain"] else 0)
-            at = as_int(st.get("at"), last)
+            at = as_int(st.get("at"), 0 if self.kind == "stack" else last)
             at = max(0, min(at, last))
             n = self.add_node({"text": text}, index=at)
         self.relayout(entering=(n["id"],))
         self.op_highlight({"target": n["id"], "color": st.get("color", "good")})
 
+    def op_push(self, st):  # stack: onto the top; row / queue: at the back
+        self.op_add({**st, "text": st.get("text", st.get("value")), "at": 0 if self.kind == "stack" else None})
+
+    op_enqueue = op_push
+
+    def op_pop(self, st):  # stack: the top; row / queue: the front
+        real = [n for n in self.nodes if not n["plain"]]
+        if real:
+            self.op_remove({"target": real[0]["id"]})
+
+    op_dequeue = op_pop
+
     def op_remove(self, st):
         nid = self.find(st.get("target"))
         n = self.node(nid)
-        if not n or len(self.nodes) <= 1:
+        if not n:
             return
         anim = self.set_color(nid, BAD)
         if anim:
@@ -1828,7 +1855,8 @@ class Lesson(Scene):
             try:
                 if self.panel and st.get("line") is not None and st.get("op") != "line":
                     self.panel.line(st["line"])
-                if self.panel and st.get("op") in PANEL_OPS:
+                if self.panel and st.get("op") in PANEL_OPS and not (
+                        st.get("op") in ("push", "pop") and self.panel.kind != "stack" and hasattr(self.vis, "op_push")):
                     self.panel.run(st)
                 else:
                     self.vis.run(st)

@@ -248,6 +248,8 @@ Rules:
 - (b) problem -> brute -> insight -> dryrun (1 to 3 scenes, split long traces) -> code -> complexity.
 - (c) one chapter per topic: explain + example for each topic, plus numerical for topics that have important numericals; add a context scene for the first chapter and a recap at the end.
 - Go beyond the textbook definition: cover how it works inside, operations, trade-offs, common mistakes.
+- (c) Every listed topic gets its own chapter, in order. Never drop or merge a topic, even if the list is long.
+- Keep each goal under 25 words so the plan stays compact.
 {budget}
 
 Return JSON only:
@@ -283,7 +285,8 @@ VISUALS (pick the one that teaches best; a real diagram beats bullets):
 - {{"kind":"array","items":["2","7","11","15"]}}  ALWAYS use this for arrays, strings (one char per cell) and lists of numbers: cells with indices (two pointers, sliding window, binary search, prefix sums, sorting walkthroughs). Max 10 items.
 - {{"kind":"row","style":"boxes|nodes|circles","items":["A","B","C"],"arrows":true,"terminal":"null"}}
     nodes = linked-list nodes with a pointer cell (add "terminal":"null"); boxes with arrows = pipeline / process / timeline. Max 7 items, 12 chars each.
-- {{"kind":"stack","items":["top","...","bottom"]}}  stacks, layers, call stacks
+- {{"kind":"stack","items":["top","...","bottom"]}}  stacks, layers, call stacks (items may start empty [] and fill with push)
+- {{"kind":"row","style":"boxes","items":[],"arrows":false}}  a queue (front first); fills with enqueue
 - {{"kind":"tree","items":[{{"id":"a","text":"8"}},{{"id":"b","text":"3","parent":"a"}}]}}  trees, heaps, BST, recursion trees (max 12 nodes)
 - {{"kind":"network","items":[{{"id":"A","text":"A"}}],"edges":[["A","B"]],"arrows":false}}  graphs (max 8 nodes)
 - {{"kind":"grid","rows":[["1","1"],["1",""]],"row_labels":["0","1"],"col_labels":["0","1"]}}  matrices, DP tables, grids, boards (max 8x10, cells max 5 chars; use "" for empty)
@@ -318,6 +321,7 @@ STEPS (target = item index from 0, or the item's id/text; indexes shift after ad
 - {{"op":"label","target":0,"text":"head"}}         1 to 3 words next to an item (max 4 labels per scene)
 - {{"op":"change","target":2,"text":"25"}}          change an item's value (bars: "value": 25)
 - {{"op":"add","text":"15","at":1}} / {{"op":"remove","target":1}} / {{"op":"swap","targets":[0,1]}}   row, stack, array, bars ("parent":"id" to add in a tree)
+- {{"op":"push","text":"30"}} / {{"op":"pop"}}         stack visual (top), or row as a queue; also {{"op":"enqueue","text":"5"}} / {{"op":"dequeue"}}
 - {{"op":"connect","from":"A","to":"B"}}            network or tree
 - {{"op":"set","cell":[1,2],"text":"3"}} / {{"op":"arrow","from":[0,1],"to":[1,1]}}   grid: fill a cell / show a dependency
 - {{"op":"send","from":"u","to":"s","text":"request"}}   icons: a packet travels along a link
@@ -467,7 +471,7 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
     out = {"kind": kind}
     if kind == "array":
         items = [_short(x.get("text") if isinstance(x, dict) else x, 6) for x in (v.get("items") or [])][:10]
-        out["items"] = [x for x in items] or ["?"]
+        out["items"] = [x for x in items if x != ""] or [x for x in items]
         if "indices" in v:
             out["indices"] = bool(v["indices"])
     elif kind == "grid":
@@ -494,7 +498,7 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
             out["arrows"] = bool(v["arrows"])
     elif kind in ("row", "stack", "cycle"):
         items = [_short(x.get("text") if isinstance(x, dict) else x, 14) for x in (v.get("items") or [])][:7]
-        out["items"] = [x for x in items if x] or [title[:14]]
+        out["items"] = [x for x in items if x] or ([] if kind in ("stack", "row") else [title[:14]])
         if kind == "cycle" and len(out["items"]) < 3:
             kind = out["kind"] = "row"
         out["style"] = str(v.get("style", "boxes")).lower()
@@ -696,7 +700,7 @@ def run_job(job_id: str, req: str, key: str | None, want: int):
         plan = {}
         for _ in range(2):
             try:
-                plan = ask_json(PLAN.format(req=req.replace('"""', "'")[:6000], budget=budget_text(want)), key, max_tokens=5000)
+                plan = ask_json(PLAN.format(req=req.replace('"""', "'")[:6000], budget=budget_text(want)), key, max_tokens=9000)
             except (FreeQuota, BadKey, NeedKey):
                 raise
             except Exception as e:
