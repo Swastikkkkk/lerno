@@ -6,3 +6,4 @@ texlive-latex-base
 texlive-latex-extra
 texlive-fonts-recommended
 fonts-inter
+dvisvgm
