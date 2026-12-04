@@ -1,9 +1,0 @@
-{
-  "installCommand": "cd Lerno.ai-main && npm install --include=dev --no-audit --no-fund",
-  "buildCommand": "cd Lerno.ai-main && npm run build",
-  "outputDirectory": "Lerno.ai-main/dist",
-  "framework": null,
-  "rewrites": [
-    { "source": "/((?!assets/).*)", "destination": "/index.html" }
-  ]
-}
