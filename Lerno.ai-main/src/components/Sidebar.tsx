@@ -3,8 +3,8 @@ import { LogoMark, Wordmark } from "./Brand";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { LogIn, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Search, Trash2 } from "lucide-react";
-import { useAuth, displayName } from "@/lib/auth";
-import { supabase } from "@/lib/supabase";
+import { useAuth, displayName, signOut } from "@/lib/auth";
+
 import { deleteLesson, listLessons, LESSONS_EVENT, type LessonSummary } from "@/lib/lessons";
 
 function groupByDate(items: LessonSummary[]) {
@@ -51,7 +51,7 @@ export function Sidebar({ open, setOpen }: { open: boolean; setOpen: (o: boolean
 
   const remove = async (id: string) => {
     if (!user || !confirm("Delete this lesson and its notes?")) return;
-    await deleteLesson(id, user.id);
+    await deleteLesson(id);
     if (id === active) navigate("/chat");
   };
 
@@ -127,18 +127,14 @@ export function Sidebar({ open, setOpen }: { open: boolean; setOpen: (o: boolean
 
       {user && (
         <div className="flex items-center gap-3 border-t border-white/[0.06] p-3">
-          {user.user_metadata?.avatar_url ? (
-            <img src={user.user_metadata.avatar_url as string} alt="" className="h-8 w-8 rounded-full" referrerPolicy="no-referrer" />
-          ) : (
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-sm font-medium text-white">
-              {displayName(user).slice(0, 1).toUpperCase()}
-            </div>
-          )}
+          <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-sm font-medium text-white">
+            {displayName(user).slice(0, 1).toUpperCase()}
+          </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm text-white">{displayName(user)}</p>
             <p className="truncate text-xs text-neutral-500">{user.email}</p>
           </div>
-          <button onClick={() => supabase.auth.signOut()} className="rounded-lg p-2 text-neutral-400 hover:bg-white/[0.06] hover:text-white" aria-label="Sign out" title="Sign out">
+          <button onClick={() => signOut()} className="rounded-lg p-2 text-neutral-400 hover:bg-white/[0.06] hover:text-white" aria-label="Sign out" title="Sign out">
             <LogOut className="h-4 w-4" />
           </button>
         </div>

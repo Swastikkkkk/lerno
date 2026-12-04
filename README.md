@@ -11,33 +11,38 @@ Won first place at Google Codeclash 2.0 (Gurugram, 1,000+ teams). First built at
 ## How it works
 
 ```
-React app ──> Node proxy (:3001) ──> FastAPI (:8000)
-                                       │
-                                       ├─ classify the input (topic or question?)
-                                       ├─ one free-LLM call: 3 scenes, each narration + quiz + JSON scene spec
-                                       ├─ scene engine lays it out (no overlaps)
-                                       ├─ manim renders each scene to MP4
-                                       └─ upload to Firebase Storage, return URLs
+React app ──> FastAPI + Manim (Hugging Face Space)
+                │
+                ├─ plan: one LLM call outlines the lesson
+                │    concept  -> context, explain + worked example pairs, numericals, recap
+                │    LeetCode -> problem, brute force, key insight, dry run, code, complexity
+                │    syllabus -> a chapter per topic (explain, example, numerical), up to 45 scenes
+                ├─ write: scenes in small batches; each one is a JSON spec, never Manim code
+                ├─ voice: narration is synthesized first, so every video is cut to the real audio length
+                └─ render: scene_engine.py draws each spec at 720p, in order, while later scenes are still being written
 ```
 
-1. **Classify.** The input is checked to see whether it is a teachable topic.
-2. **Lesson.** One LLM call writes all 3 scenes, pitched at the learner. Asking for the same topic again reuses the finished lesson.
-3. **Scene spec.** For each scene the LLM writes narration and a small JSON spec: one visual (linked list, array, tree, cycle, graph, plot, bar chart, equation, comparison) plus the steps to animate. It never writes Manim code.
-   `backend/scene_engine.py` computes every position itself: fixed title/diagram/note zones, label slots checked against everything on screen, and an empty band at the bottom for captions. Each scene is paced to its narration.
-4. **Render.** Manim renders every scene at 720p30, in parallel. Videos go to Firebase Storage.
-5. **Learn.** The frontend plays the scenes in order with the narration. Gemini powers the side chat.
+You pick the length (Auto, 3, 6, 10, 20, 40 scenes). Playback starts as soon as scene 1 is ready, the rest stream in,
+and scenes autoplay one after another like a single long video.
 
-**No paid keys.** Out of the box every LLM call goes to Pollinations' free anonymous API. Visitors can paste their own free Gemini key in the site for faster, steadier lessons; if Gemini runs out of quota it falls back to the free model.
+**Scene engine.** `backend/scene_engine.py` computes every position itself (title, diagram zone, note line, and a clear
+band for captions), so nothing overlaps. Visuals: arrays with named pointers and sliding windows, linked lists, stacks,
+trees, graphs, grids / DP tables, icon scenes for real-world systems (150 Lucide icons: person, server, database...),
+plots, bars, equations, comparisons. Any diagram can carry a side panel: code with the current line highlighted, a hash
+map, live variables, or a stack. Each animation step is timed to the sentence that talks about it.
+
+**No paid keys.** LLM calls go to NVIDIA's free API or Pollinations' free anonymous API; visitors can paste their own
+free Gemini key. Accounts, saved lessons and saved videos use [InstantDB](https://github.com/instantdb/instant)
+(open source, free): passwordless email-code sign-in, per-user permissions in `instant.perms.ts`.
 
 ## Stack
 
 | Layer | Tech |
 | --- | --- |
 | Frontend | React, TypeScript, Vite, Tailwind, Aceternity UI components, Framer Motion |
-| Proxy | Node.js, Express |
 | Generation | FastAPI, Pollinations (free, no key) or your own free Gemini key |
 | Animation | Manim Community, Cairo |
-| Storage | Firebase Storage |
+| Accounts, DB, storage | InstantDB (open source) |
 
 ## Run it locally
 

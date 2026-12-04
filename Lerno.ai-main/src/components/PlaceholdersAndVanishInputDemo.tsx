@@ -2,32 +2,39 @@ import React, { useState } from "react";
 import { PlaceholdersAndVanishInput } from "./PlaceholdersAndVanishInput";
 import { SparklesCore } from "../ui/sparkles";
 import { useNavigate } from "react-router-dom";
-import { generateLesson, getLang } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
-import { createLesson, persistVideos } from "@/lib/lessons";
+import { startLesson, waitForFirstScene } from "@/lib/api";
 import LanguagePicker from "./LanguagePicker";
 import { MultiStepLoader } from "@/ui/multi-step-loader";
 
+const LENGTHS = [
+  { value: 0, label: "Auto", hint: "Picks the length: a full walkthrough for one topic, every topic for a syllabus" },
+  { value: 3, label: "3 scenes", hint: "Quick overview, about a minute" },
+  { value: 6, label: "6", hint: "Explanation plus worked examples" },
+  { value: 10, label: "10", hint: "Deep dive with examples and numericals" },
+  { value: 20, label: "20", hint: "Long lesson, around 10 minutes" },
+  { value: 40, label: "40", hint: "One-shot for a full syllabus, around 20 minutes" },
+];
+
 export default function PlaceholdersAndVanishInputDemo() {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const [length, setLength] = useState(0);
   const [inputValue, setInputValue] = React.useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [stage, setStage] = useState("");
   const [error, setError] = useState("");
 
   const placeholders = [
-    'I am "audience" teach me this "topic"?',
-    "Explain the Pythagorean Theorem with animation",
-    'I am "audience"  teach me this "topic"?',
-    "Show me how derivatives work with graphs",
+    "LeetCode 3: Longest Substring Without Repeating Characters",
+    "Explain linked lists with examples",
+    "Paste your whole syllabus for a one-shot lesson",
+    "Ohm's law with solved numericals",
     "How does a binary search tree find a number?",
   ];
   const loadingStates = [
-    { text: "Writing the lesson" },
-    { text: "Designing each scene" },
-    { text: "Animating with Manim" },
-    { text: "Almost there" },
+    { text: "Planning the lesson" },
+    { text: "Writing the first scenes" },
+    { text: "Animating scene 1" },
+    { text: "The rest keep rendering while you watch" },
   ];
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -42,17 +49,9 @@ export default function PlaceholdersAndVanishInputDemo() {
     setStage("Writing the lesson");
 
     try {
-      const job = await generateLesson(inputValue, (j) => setStage(j.stage));
-      let lessonId: string | null = null;
-      if (user) {
-        try {
-          lessonId = await createLesson(inputValue, job.topic || job.scenes[0]?.title || inputValue, job.scenes, getLang());
-          persistVideos(lessonId, user.id, job.scenes).catch(() => {}); // keeps videos after the render server restarts
-        } catch { /* still show the lesson even if saving fails */ }
-      }
-      navigate(lessonId ? `/learning?id=${lessonId}` : "/learning", {
-        state: { query: inputValue, topic: job.topic, responseData: job.scenes, lessonId },
-      });
+      const jobId = await startLesson(inputValue, length);
+      const job = await waitForFirstScene(jobId, (j) => setStage(j.stage));
+      navigate("/learning", { state: { query: inputValue, topic: job.topic, responseData: job.scenes, jobId } });
     } catch (err) {
       const detail = (err as { response?: { data?: { detail?: { message?: string } | string } } })?.response?.data?.detail;
       const msg = typeof detail === "string" ? detail : detail?.message;
@@ -85,6 +84,21 @@ export default function PlaceholdersAndVanishInputDemo() {
         onChange={handleChange}
         onSubmit={onSubmit}
       />
+
+      <div className="relative z-10 mt-5 flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-white/[0.04] p-1 backdrop-blur">
+        {LENGTHS.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            onClick={() => setLength(o.value)}
+            title={o.hint}
+            className={`rounded-full px-3.5 py-1.5 text-sm transition-colors ${length === o.value ? "bg-white text-black" : "text-white/60 hover:text-white"}`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+      <p className="relative z-10 mt-2 text-xs text-white/40">{LENGTHS.find((o) => o.value === length)?.hint}</p>
 
       {error && !isLoading && (
         <p className="mt-6 text-sm text-red-300/90 max-w-md text-center">{error}</p>

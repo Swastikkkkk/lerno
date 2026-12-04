@@ -4,20 +4,21 @@ import { HoverBorderGradient } from "@/ui/hover-border-gradient";
 import { AnimatedShinyText } from "@/ui/animated-shiny-text";
 import { cn } from "@/lib/utils";
 import { useLocation, useSearchParams } from "react-router-dom";
-import { getLesson, updateLesson } from "@/lib/lessons";
+import { createLesson, getLesson, persistVideos, updateLesson } from "@/lib/lessons";
 import { useAuth } from "@/lib/auth";
 import { Link } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { mediaUrl, speak, stopSpeaking, translate, getLang, LANG_EVENT, type Scene } from "@/lib/api";
+import { mediaUrl, speak, stopSpeaking, translate, getLang, getJob, isSceneReady, LANG_EVENT, type Scene } from "@/lib/api";
 import LanguagePicker from "./LanguagePicker";
 import LessonPlayer from "./LessonPlayer";
 
-type PageProps = { scenes?: Scene[]; lessonId?: string | null; initialNotes?: string };
+type PageProps = { scenes?: Scene[]; lessonId?: string | null; initialNotes?: string; live?: boolean };
 
-const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps) => {
+const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false }: PageProps) => {
   const location = useLocation();
   const { user } = useAuth();
-  const [tab, setTab] = useState<"narration" | "notes">("narration");
+  const [tab, setTab] = useState<"narration" | "scenes" | "notes">("narration");
+  const [autoNext, setAutoNext] = useState(true);
   const [notes, setNotes] = useState(initialNotes);
   const [saved, setSaved] = useState<"idle" | "saving" | "saved">("idle");
   useEffect(() => {
@@ -69,7 +70,8 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
   // Text for the current slide in the chosen language (Murf translate, English passes through).
   const mc = currentSlide.assessment.multiple_choice;
   const [shown, setShown] = useState({ key: "", title: currentSlide.title, narration: currentSlide.narration, question: mc.question, choices: mc.choices });
-  const slideKey = `${lang}|${currentSlideIndex}|${currentSlide.title}`;
+  const ready = isSceneReady(currentSlide) || !live;
+  const slideKey = `${lang}|${currentSlideIndex}|${currentSlide.title}|${currentSlide.narration?.length || 0}|${ready}`;
   useEffect(() => {
     let live = true;
     const src = [currentSlide.title, currentSlide.narration, mc.question, ...mc.choices];
@@ -89,16 +91,20 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
     setHasAnswered(true);
   }
 
-  function handleNextSlide() {
-    const totalSlides = Math.min(FetchData.length, 5);
-    if (currentSlideIndex < totalSlides - 1) {
-      setCurrentSlideIndex((prevIndex) => prevIndex + 1);
-    } else {
-      setCurrentSlideIndex(0);
-    }
+  const total = FetchData.length;
+  const nextReady = currentSlideIndex < total - 1 && isSceneReady(FetchData[currentSlideIndex + 1]);
+  const atEnd = currentSlideIndex >= total - 1 && !live;
 
+  function goTo(i: number) {
+    if (i < 0 || i >= total || i === currentSlideIndex) return;
+    setDirection(i > currentSlideIndex ? 1 : -1);
+    setCurrentSlideIndex(i);
     setSelectedAnswerIndex(null);
     setHasAnswered(false);
+  }
+
+  function handleNextSlide() {
+    if (currentSlideIndex < total - 1) goTo(currentSlideIndex + 1);
   }
 
   const slideVariants = {
@@ -127,7 +133,6 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
   const [direction, setDirection] = useState(1);
 
   function animatedNextSlide() {
-    setDirection(1);
     handleNextSlide();
   }
 
@@ -137,7 +142,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
     const signal = { cancelled: false };
     let audio: HTMLAudioElement | null = null;
     setNarration(null);
-    if (shown.key === slideKey && shown.narration) {
+    if (shown.key === slideKey && shown.narration && ready) {
       speak(shown.narration, signal, lang).then((a) => {
         if (signal.cancelled) stopSpeaking(a);
         else { audio = a; setNarration(a); }
@@ -148,6 +153,29 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
       stopSpeaking(audio);
     };
   }, [shown.key, shown.narration]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // one continuous lesson: when the narration ends, move on to the next scene once it is ready
+  const [waitingNext, setWaitingNext] = useState(false);
+  useEffect(() => {
+    setWaitingNext(false);
+    if (!narration || !autoNext) return;
+    const onEnd = () => setWaitingNext(true);
+    narration.addEventListener("ended", onEnd);
+    return () => narration.removeEventListener("ended", onEnd);
+  }, [narration, autoNext]);
+  useEffect(() => {
+    if (waitingNext && nextReady) {
+      const t = window.setTimeout(() => { setWaitingNext(false); handleNextSlide(); }, 1200);
+      return () => window.clearTimeout(t);
+    }
+  }, [waitingNext, nextReady]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const chapters = FetchData.reduce<{ name: string; items: { s: Scene; i: number }[] }[]>((acc, s, i) => {
+    const name = s.chapter || "";
+    if (!acc.length || acc[acc.length - 1].name !== name) acc.push({ name, items: [] });
+    acc[acc.length - 1].items.push({ s, i });
+    return acc;
+  }, []);
 
   return (
     <div className="flex flex-col items-center w-full min-h-screen md:h-screen md:overflow-hidden bg-black p-4 md:p-6">
@@ -166,7 +194,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
                 exit={{ opacity: 0, y: -20 }}
                 transition={{ duration: 0.3 }}
               >
-                {shown.title}
+                <span className="mr-2 text-white/40">{currentSlideIndex + 1}/{total}</span>{shown.title}
               </motion.span>
             </AnimatePresence>
           </AnimatedShinyText>
@@ -192,7 +220,9 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
                 src={mediaUrl(currentSlide.video_url)}
                 audio={narration}
                 captions={shown.narration}
-                emptyText={location.state?.responseData
+                emptyText={!isSceneReady(currentSlide) && live
+                  ? "Rendering this scene. It will appear here in a moment."
+                  : location.state?.responseData || scenes
                   ? "This scene's animation couldn't be rendered, but the narration and quiz still work."
                   : "Start from the home page to generate a lesson."}
               />
@@ -223,7 +253,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
                   </svg>
                 </div>
                 <div className="flex items-center gap-1 rounded-full bg-white/[0.05] p-0.5">
-                  {(["narration", "notes"] as const).map((t) => (
+                  {(["narration", "scenes", "notes"] as const).map((t) => (
                     <button
                       key={t}
                       onClick={() => setTab(t)}
@@ -251,6 +281,28 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
                     {!user && <Link to="/login" className="rounded-full bg-white px-4 py-1.5 font-medium text-black hover:bg-neutral-200">Sign in</Link>}
                   </div>
                 )
+              ) : tab === "scenes" ? (
+                <div className="flex-grow overflow-y-auto pr-1 text-sm">
+                  {chapters.map((c, ci) => (
+                    <div key={ci} className="mb-3">
+                      {c.name && <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wide text-white/35">{c.name}</p>}
+                      {c.items.map(({ s: sc, i }) => {
+                        const ready = isSceneReady(sc);
+                        return (
+                          <button
+                            key={i}
+                            onClick={() => goTo(i)}
+                            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${i === currentSlideIndex ? "bg-white/10 text-white" : "text-white/65 hover:bg-white/[0.05] hover:text-white"}`}
+                          >
+                            <span className="w-5 shrink-0 text-right text-xs text-white/35">{i + 1}</span>
+                            <span className="truncate">{sc.title}</span>
+                            {!ready && <span className="ml-auto h-3 w-3 shrink-0 animate-spin rounded-full border border-white/20 border-t-white/70" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
               ) : (<>
               <motion.div
                 initial={{ opacity: 0 }}
@@ -266,16 +318,20 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
                 )}
               </motion.div>
               </>)}
-              <div className="pt-4 flex justify-end shrink-0">
+              <div className="pt-4 flex items-center justify-between gap-3 shrink-0">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-white/50">
+                <input type="checkbox" checked={autoNext} onChange={(e) => setAutoNext(e.target.checked)} className="accent-white" />
+                Autoplay next
+              </label>
               <HoverBorderGradient
                 containerClassName={`rounded-full ${
-                  !hasAnswered && "opacity-50 pointer-events-none"
+                  (!nextReady || atEnd) && "opacity-50 pointer-events-none"
                 }`}
                 as="button"
                 className="bg-black text-white flex items-center space-x-2 px-6 py-3"
                 onClick={animatedNextSlide}
               >
-                <span>Next Lesson</span>
+                <span>{atEnd ? "Lesson complete" : nextReady ? "Next scene" : currentSlideIndex < total - 1 ? "Rendering next..." : "Next scene"}</span>
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   fill="none"
@@ -346,21 +402,61 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "" }: PageProps)
   );
 };
 
-/** /learning?id=... loads a saved lesson; /learning with router state shows a fresh one. */
+/** /learning?id=... loads a saved lesson; /learning with router state shows a fresh one and keeps polling it
+ * while the remaining scenes render, then saves it for signed-in users. */
 export default function LearningRoute() {
   const [params] = useSearchParams();
   const location = useLocation();
-  const id = params.get("id") || location.state?.lessonId || null;
+  const { user } = useAuth();
+  const jobId = location.state?.jobId as string | undefined;
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const id = params.get("id") || location.state?.lessonId || savedId || null;
   const fresh = location.state?.responseData as Scene[] | undefined;
+  const [liveScenes, setLiveScenes] = useState<Scene[] | undefined>(fresh);
+  const [live, setLive] = useState(!!jobId);
   const [data, setData] = useState<{ scenes: Scene[]; notes: string } | null>(null);
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!jobId) return;
+    let stop = false;
+    (async () => {
+      while (!stop) {
+        try {
+          const j = await getJob(jobId);
+          if (stop) return;
+          setLiveScenes(j.scenes);
+          if (j.status === "done" || j.status === "error") {
+            setLive(false);
+            if (j.status === "done" && user) {
+              try {
+                const topic = j.topic || location.state?.query || j.scenes[0]?.title || "Lesson";
+                const lid = await createLesson(location.state?.query || topic, topic, j.scenes, getLang(), user.id);
+                setSavedId(lid);
+                window.history.replaceState(window.history.state, "", `/learning?id=${lid}`);
+                persistVideos(lid, user.id, j.scenes).catch(() => {});
+              } catch { /* still playable without saving */ }
+            }
+            return;
+          }
+        } catch { /* keep polling through network blips */ }
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    })();
+    return () => { stop = true; };
+  }, [jobId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     setData(null);
     setFailed(false);
-    if (!id || fresh) return;
+    if (!id || fresh || jobId) return;
     getLesson(id).then((l) => (l ? setData({ scenes: l.scenes, notes: l.notes }) : setFailed(true))).catch(() => setFailed(true));
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (id && !fresh && !data) {
+
+  if (jobId || fresh) {
+    return <LearningPage key={jobId || "fresh"} scenes={liveScenes} lessonId={savedId} live={live} />;
+  }
+  if (id && !data) {
     return (
       <div className="flex h-screen items-center justify-center bg-black text-white/60">
         {failed ? "This lesson isn't available. Sign in with the account that made it." : <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/20 border-t-white" />}

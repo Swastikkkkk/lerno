@@ -1,17 +1,18 @@
 """ExplAInr backend.
 
-POST /generate {prompt}      -> {job_id}
-GET  /jobs/{job_id}          -> status, stage, progress, scenes (with video_url when rendered)
+POST /generate {prompt, scenes}  -> {job_id}      scenes = 0 lets the planner pick (up to 45 for a syllabus)
+GET  /jobs/{job_id}              -> status, stage, progress, scenes (each gets video_url as soon as it renders)
 POST /chat {lesson, question, message, history}
-POST /tts {text}             -> {audio_url} via Murf, or 503 so the browser falls back to speechSynthesis
+POST /tts {text}                 -> {audio_url} via Murf, or 503 so the browser falls back to speechSynthesis
 GET  /health
 
-No paid keys anywhere. With no key, the LLM work runs on Pollinations' free anonymous
-OpenAI-compatible API. Visitors can optionally paste their own free Gemini key (X-Gemini-Key header)
-for faster, steadier results; if Gemini hits its free quota we drop back to Pollinations.
+Pipeline: one planner call outlines the lesson (context, explain + worked example pairs, numericals, or for coding
+problems: problem, brute force, insight, dry run, code, complexity). Scenes are then written in small batches; each
+scene is a JSON spec (visual, optional side panel, narration beats with the steps to animate during each sentence).
+The narration is voiced first so the video is rendered to the exact audio length, and scene_engine.py draws it with a
+fixed layout. Scenes render in order while later ones are still being written, so playback starts early.
 
-One LLM call writes the whole lesson. It never writes Manim code: it describes each scene as a small JSON spec and scene_engine.py draws it
-with a fixed layout, so text and shapes never overlap and every scene renders.
+No paid keys: NVIDIA's free API or Pollinations' free anonymous API by default, or the visitor's own Gemini key.
 """
 import hashlib
 import json
@@ -69,7 +70,8 @@ _translations: dict[tuple[str, str], str] = {}
 MEDIA = Path(os.getenv("MEDIA_DIR", "/tmp/lerno-media"))
 MEDIA.mkdir(parents=True, exist_ok=True)
 JOB_TTL = 3 * 60 * 60          # forget jobs and their videos after 3 hours
-RENDER_TIMEOUT = 150           # seconds per manim run
+RENDER_TIMEOUT = 480           # seconds per manim run (long scenes)
+MAX_SCENES = 45
 
 _clients: dict[str, genai.Client] = {}
 free_slots = threading.Semaphore(int(os.getenv("FREE_LLM_SLOTS", "1")))  # anonymous tier allows ~1 request at a time
@@ -96,7 +98,9 @@ class BadKey(Exception):
 
 class FreeQuota(Exception):
     pass
-render_slots = threading.Semaphore(int(os.getenv("RENDER_SLOTS", "3")))
+RENDER_SLOTS = int(os.getenv("RENDER_SLOTS", "3"))
+render_pool = ThreadPoolExecutor(max_workers=RENDER_SLOTS)   # FIFO: earlier scenes render first
+writer_pool = ThreadPoolExecutor(max_workers=int(os.getenv("LLM_PARALLEL", "3")))
 pool = ThreadPoolExecutor(max_workers=8)
 jobs: dict[str, dict] = {}
 recent: dict[str, str] = {}  # same request again -> reuse the finished lesson while its videos still exist
@@ -198,8 +202,17 @@ def _loads(text: str) -> dict:
     try:
         return json.loads(body)
     except json.JSONDecodeError:
-        # LaTeX like \frac inside a JSON string is an invalid escape; double any lone backslash
-        return json.loads(re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", body))
+        pass
+    # LaTeX like \frac inside a JSON string is an invalid escape; double any lone backslash
+    fixed = re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", body)
+    try:
+        return json.loads(fixed)
+    except json.JSONDecodeError:
+        from json_repair import repair_json  # missing commas, trailing commas, cut-off replies
+        out = repair_json(fixed, return_objects=True)
+        if isinstance(out, dict):
+            return out
+        raise
 
 
 def ask_json(prompt: str, key: str | None, **kw) -> dict:
@@ -207,55 +220,122 @@ def ask_json(prompt: str, key: str | None, **kw) -> dict:
 
 
 # ----------------------------------------------------------------------------- prompts
-LESSON = """You are making a short animated lesson. Learner request: "{req}"
+PLAN = """You plan animated video lessons that teach properly, not one-liners. Learner request:
+\"\"\"{req}\"\"\"
 
-Work out who the learner is (default: curious high-school student) and the exact topic. Teach it in exactly
-3 scenes that build on each other, each one idea. You do NOT write code: you describe each scene as JSON and a
-layout engine draws it, so keep every on-screen text short. Prefer a real diagram over bullets.
+Decide what the request is:
+(a) one concept (e.g. "linked list", "photosynthesis", "Ohm's law")
+(b) a coding / LeetCode-style problem (e.g. "two sum", "longest substring without repeating characters", a pasted problem)
+(c) a syllabus, chapter or list of several topics (teach every topic, in the given order, none skipped)
 
-Return one JSON object:
-{{"topic": "...", "audience": "...",
-  "scenes": [{{
-    "title": "2 to 4 word title",
-    "narration": "2 to 4 friendly sentences the narrator reads while this scene plays",
-    "question": "one multiple choice question that checks this scene",
-    "choices": ["4 short options", "plain text", "no letters", "in front"],
-    "correct_index": 0,
-    "visual": {{ ...one visual, see below... }},
-    "steps": [ ...3 to 6 steps that animate it in the order the narration talks about it... ],
-    "takeaway": "optional final line, max 8 words"
-  }}]}}
+Then plan the scenes. Every scene is one short animated video (20 to 60 seconds) with narration.
+Scene roles:
+- context: why this exists, the problem it solves, where it is used in the real world, a bit of history if useful
+- explain: one sub-idea or operation, drawn as a diagram
+- example: a worked example with concrete values that walks through the idea just explained, step by step
+- numerical: a solved numerical / calculation (given, formula, substitution, answer) when the subject has them
+- problem: (coding) the problem statement with a concrete input and expected output
+- brute: (coding) the obvious approach and why it is slow
+- insight: (coding) the key observation / pattern (two pointers, sliding window, hash map, stack, BFS/DFS, binary search, DP, greedy, heap...)
+- dryrun: (coding) the optimal approach executed on the example, step by step, showing every variable change
+- code: (coding) the solution code with the lines that matter highlighted
+- complexity: time and space complexity, with why; plus edge cases
+- recap: the 3 or 4 things to remember
 
-VISUALS (pick the one that fits best):
-- {{"kind":"row","style":"boxes|nodes|cells|circles","items":["A","B","C"],"arrows":true,"terminal":"null","indices":false}}
-    nodes = linked-list nodes with a pointer cell; cells = array (touching boxes, set "indices":true for 0,1,2...);
-    boxes with arrows = a pipeline / process / timeline. Max 7 items, each item max 12 characters.
-- {{"kind":"stack","items":["top item","...","bottom item"]}}  (call stack, layers, stack data structure)
-- {{"kind":"tree","items":[{{"id":"a","text":"8"}},{{"id":"b","text":"3","parent":"a"}}]}}  (max 9 nodes)
-- {{"kind":"cycle","items":["Stage 1","Stage 2","Stage 3","Stage 4"]}}  (3 to 6 stages that loop)
-- {{"kind":"network","items":[{{"id":"A","text":"A"}}],"edges":[["A","B"]],"arrows":false}}  (graphs, max 7 nodes)
-- {{"kind":"plot","x":[-3,3],"functions":[{{"expr":"x^2","label":"y = x^2"}}],"x_label":"x","y_label":"y"}}
-    expr uses x, numbers, + - * / ^ ( ), sin cos tan exp log sqrt abs pi. Max 3 functions.
-- {{"kind":"bars","items":[{{"label":"A","value":5}}]}}  (max 8 bars; sorting, comparisons, data)
-- {{"kind":"equation","lines":["a^2 + b^2 = c^2","3^2 + 4^2 = c^2","c = 5"]}}  (LaTeX, max 4 lines, one per step)
-- {{"kind":"compare","left":{{"title":"X","points":["...","..."]}},"right":{{"title":"Y","points":["..."]}}}}  (max 4 points each)
-- {{"kind":"bullets","points":["...","..."]}}  (last resort, max 4 points, max 6 words each)
+Rules:
+- An explain scene is always followed by an example scene for the same idea. Never leave an idea without a concrete example.
+- (a) context -> explain/example pairs for each core idea and operation -> numerical or complexity -> recap.
+- (b) problem -> brute -> insight -> dryrun (1 to 3 scenes, split long traces) -> code -> complexity.
+- (c) one chapter per topic: explain + example for each topic, plus numerical for topics that have important numericals; add a context scene for the first chapter and a recap at the end.
+- Go beyond the textbook definition: cover how it works inside, operations, trade-offs, common mistakes.
+{budget}
+
+Return JSON only:
+{{"topic": "short name", "kind": "concept|coding|syllabus", "audience": "who this is for",
+  "chapters": [{{"title": "chapter name", "scenes": [{{"role": "explain", "title": "2 to 5 words", "goal": "exactly what this scene shows, with the concrete values to use"}}]}}]}}"""
+
+SCENES = """You write scenes for an animated lesson about "{topic}" (audience: {audience}).
+Full lesson outline, for continuity: {outline}
+
+Write ONLY these {count} scenes, in this order (chapter: "{chapter}"):
+{todo}
+
+You do NOT write code for the animation: describe each scene as JSON and a layout engine draws it, so keep all
+on-screen text short. Narration is spoken while the scene plays: write it as beats, one sentence each, and attach the
+animation steps that should happen while that sentence is spoken. Teach like a great tutor: concrete, specific,
+no filler, no "in this video". Examples use real values and show every intermediate state. Numericals show given
+values, the formula, the substitution and the answer (use an equation visual).
+
+Return JSON only: {{"scenes": [{{
+  "title": "2 to 5 word title",
+  "kicker": "short tag shown above the title, e.g. Example, Context, Dry run, Numerical, Step 2",
+  "visual": {{ ...exactly one visual, see below... }},
+  "panel": {{ ...optional side panel, see below... }},
+  "beats": [{{"say": "one spoken sentence", "do": [ ...0 to 3 steps... ]}}],
+  "takeaway": "optional final on-screen line, max 9 words",
+  "question": "one multiple choice question that checks this scene",
+  "choices": ["4 short options", "plain text", "no letters", "in front"],
+  "correct_index": 0
+}}]}}
+Beats: 4 to 8 per scene. The first beat introduces the picture, later beats walk through it. Total steps per scene: up to 14.
+
+VISUALS (pick the one that teaches best; a real diagram beats bullets):
+- {{"kind":"array","items":["2","7","11","15"]}}  ALWAYS use this for arrays, strings (one char per cell) and lists of numbers: cells with indices (two pointers, sliding window, binary search, prefix sums, sorting walkthroughs). Max 10 items.
+- {{"kind":"row","style":"boxes|nodes|circles","items":["A","B","C"],"arrows":true,"terminal":"null"}}
+    nodes = linked-list nodes with a pointer cell (add "terminal":"null"); boxes with arrows = pipeline / process / timeline. Max 7 items, 12 chars each.
+- {{"kind":"stack","items":["top","...","bottom"]}}  stacks, layers, call stacks
+- {{"kind":"tree","items":[{{"id":"a","text":"8"}},{{"id":"b","text":"3","parent":"a"}}]}}  trees, heaps, BST, recursion trees (max 12 nodes)
+- {{"kind":"network","items":[{{"id":"A","text":"A"}}],"edges":[["A","B"]],"arrows":false}}  graphs (max 8 nodes)
+- {{"kind":"grid","rows":[["1","1"],["1",""]],"row_labels":["0","1"],"col_labels":["0","1"]}}  matrices, DP tables, grids, boards (max 8x10, cells max 5 chars; use "" for empty)
+- {{"kind":"icons","items":[{{"id":"u","icon":"person","text":"Client"}},{{"id":"s","icon":"server","text":"Server"}}],"edges":[["u","s"]]}}
+    real-world systems and actors, max 6. icon names: person, people, student, teacher, doctor, server, database, cloud, laptop, computer,
+    phone, browser, globe, lock, key, shield, file, folder, mail, message, bell, clock, calendar, cart, card, bank, money, chart, cpu, memory,
+    disk, wifi, router, satellite, car, bus, train, plane, rocket, ship, home, building, factory, hospital, school, sun, moon, rain, water,
+    fire, wind, leaf, tree, sprout, mountain, heart, brain, dna, atom, flask, microscope, pill, virus, book, idea, gear, code, terminal, bug,
+    robot, search, camera, music, video, mic, speaker, pin, map, truck, package, store, game, energy, battery, magnet, thermometer, scale,
+    hourglass, check, cross, warning, question, eye, hand, trophy, target, puzzle, layers, network, link, api, queue, list, table, wallet,
+    gift, tag, star, planet, printer, keyboard, plug, download, upload, refresh, filter, sort, shuffle, box, dollar, percent, calculator,
+    ruler, image, flag, crown, dog, cat, fish, bird, coffee, apple, pizza
+- {{"kind":"cycle","items":["Stage 1","Stage 2","Stage 3"]}}  3 to 6 stages that loop
+- {{"kind":"plot","x":[-3,3],"functions":[{{"expr":"x^2","label":"y = x^2"}}],"x_label":"x","y_label":"y"}}  (expr: x, numbers, + - * / ^ ( ), sin cos tan exp log sqrt abs pi; max 3)
+- {{"kind":"bars","items":[{{"label":"A","value":5}}]}}  values, comparisons, sorting by height (max 8)
+- {{"kind":"equation","lines":["F = m a","F = 5 \\\\times 2","F = 10\\\\,N"]}}  derivations and numericals, LaTeX, max 5 lines, revealed one per "next"
+- {{"kind":"compare","left":{{"title":"X","points":["..."]}},"right":{{"title":"Y","points":["..."]}}}}  trade-offs (max 4 points each, 5 words each)
+- {{"kind":"bullets","points":["..."]}}  only for recaps (max 4 points, 6 words each)
+
+SIDE PANEL (optional, shown on the right of the visual; great for coding scenes):
+- {{"kind":"code","items":["def two_sum(nums, t):","    seen = {{}}","    for i, x in enumerate(nums):"]}}  max 12 lines, 44 chars each
+- {{"kind":"map","title":"seen (value -> index)","items":[]}}  hash map / dictionary / counts
+- {{"kind":"vars","items":[["left","0"],["best","0"]]}}  variables that change during a dry run
+- {{"kind":"stack","items":[]}}  explicit stack / call stack / queue contents
 
 STEPS (target = item index from 0, or the item's id/text; indexes shift after add/remove):
-- {{"op":"highlight","target":1}}            colour an item (optional "color": good|bad|accent)
-- {{"op":"trace","targets":[0,1,2]}}         walk along items one by one (traversal, search, flow)
-- {{"op":"label","target":0,"text":"head"}}  1 to 3 words next to an item; reusing the same text moves it
-- {{"op":"change","target":2,"text":"25"}}   change an item's value (bars: "value": 25)
-- {{"op":"add","text":"15","at":1}}          insert into row/stack/cycle ("parent":"id" for tree)
-- {{"op":"remove","target":1}}
-- {{"op":"swap","targets":[0,1]}}            row or bars (sorting)
-- {{"op":"connect","from":"A","to":"B"}}     network or tree
-- {{"op":"draw","f":0}} / {{"op":"dot","f":0,"x":2,"text":"(2, 4)"}} / {{"op":"area","f":0,"from":0,"to":2}}   plot only
-- {{"op":"next"}}                            equation, compare, bullets: reveal the next line
-- {{"op":"note","text":"k mod n = 2"}}       one short line under the diagram (max 10 words or one formula)
-Any step may also carry "note". Labels: at most 4 per scene. Everything must fit the idea of THIS scene.
-Notes and labels appear on screen for the learner: write the idea ("largest value ends up last"), never
-describe the animation ("checkmark appears", "arrow moves"). "terminal" is only for linked lists."""
+- {{"op":"highlight","target":1}} (or "targets":[...]) colour items, others go back to normal ("color": good|bad|accent)
+- {{"op":"mark","targets":[0,1],"color":"good"}}   array/grid: colour that stays (done / visited / answer)
+- {{"op":"trace","targets":[0,1,2]}}               walk along items one by one (traversal, search, flow)
+- {{"op":"pointer","name":"i","target":2}}          array: named pointer under a cell; same name again moves it (i, j, left, right, mid, slow, fast)
+- {{"op":"window","from":1,"to":3}}                 array: sliding window box; again to move it
+- {{"op":"label","target":0,"text":"head"}}         1 to 3 words next to an item (max 4 labels per scene)
+- {{"op":"change","target":2,"text":"25"}}          change an item's value (bars: "value": 25)
+- {{"op":"add","text":"15","at":1}} / {{"op":"remove","target":1}} / {{"op":"swap","targets":[0,1]}}   row, stack, array, bars ("parent":"id" to add in a tree)
+- {{"op":"connect","from":"A","to":"B"}}            network or tree
+- {{"op":"set","cell":[1,2],"text":"3"}} / {{"op":"arrow","from":[0,1],"to":[1,1]}}   grid: fill a cell / show a dependency
+- {{"op":"send","from":"u","to":"s","text":"request"}}   icons: a packet travels along a link
+- {{"op":"draw","f":0}} / {{"op":"dot","f":0,"x":2,"text":"(2, 4)"}} / {{"op":"area","f":0,"from":0,"to":2}}   plot
+- {{"op":"next"}}                                   equation, compare, bullets: reveal the next line
+- {{"op":"line","target":3}}                         code panel: highlight line 3 (1-based); any step may also carry "line": n
+- {{"op":"put","key":"7","value":"1"}} / {{"op":"get","key":"7"}} / {{"op":"del","key":"7"}}   map panel
+- {{"op":"var","name":"best","value":"16"}}          vars panel
+- {{"op":"push","text":"(1,2)"}} / {{"op":"pop"}}    stack panel
+- {{"op":"note","text":"need 9 - 7 = 2"}}            one short line under the diagram (max 10 words or one formula); any step may carry "note"
+Notes and labels state the idea or the value ("sum = 16, new best"), never describe the animation."""
+
+
+def budget_text(n: int) -> str:
+    if n > 0:
+        return f"- Plan EXACTLY {n} scenes in total."
+    return ("- Choose the number of scenes yourself: one concept 5 to 7, a coding problem 6 to 8, a syllabus about 3 per topic "
+            "(up to 45 in total). Depth matters more than brevity.")
 
 
 def safe_scene(n: int, title: str, narration: str) -> str:
@@ -289,20 +369,21 @@ class Lesson(Scene):
 
 
 # ----------------------------------------------------------------------------- render
-ENGINE = (Path(__file__).resolve().parent / "scene_engine.py").read_text(encoding="utf-8")
-KINDS = {"row", "stack", "tree", "cycle", "network", "plot", "bars", "equation", "compare", "bullets"}
+HERE = Path(__file__).resolve().parent
+ENGINE = (HERE / "scene_engine.py").read_text(encoding="utf-8")
+KINDS = {"row", "stack", "tree", "cycle", "network", "plot", "bars", "equation", "compare", "bullets", "array", "grid", "icons"}
 
 
 def render(code: str, out_path: Path, cls: str = "Lesson") -> tuple[bool, str]:
     work = Path(tempfile.mkdtemp(prefix="lerno-"))
     try:
         (work / "scene.py").write_text(code, encoding="utf-8")
-        with render_slots:
-            p = subprocess.run(
-                ["manim", "-qm", "--disable_caching", "--progress_bar", "none",
-                 "--media_dir", str(work / "media"), "scene.py", cls],
-                cwd=work, capture_output=True, text=True, timeout=RENDER_TIMEOUT,
-            )
+        p = subprocess.run(
+            ["manim", "--resolution", "1280,720", "--frame_rate", "24", "--disable_caching", "--progress_bar", "none",
+             "--media_dir", str(work / "media"), "scene.py", cls],
+            cwd=work, capture_output=True, text=True, timeout=RENDER_TIMEOUT,
+            env={**os.environ, "EXPLAINR_ICONS": str(HERE / "icons.json")},
+        )
         mp4s = list((work / "media").rglob(f"{cls}.mp4"))
         if p.returncode == 0 and mp4s:
             out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -319,9 +400,50 @@ def spec_code(spec: dict) -> str:
     return ENGINE + "\nimport json as _json\nSPEC = _json.loads(" + repr(json.dumps(spec)) + ")\n"
 
 
-def narration_seconds(text: str) -> float:
-    # ~2.5 words a second for Murf and browser voices, plus a beat at the end
-    return max(9.0, min(26.0, len(text.split()) / 2.5 + 1.5))
+def estimate_seconds(text: str) -> float:
+    # browser voices read ~2.4 words a second
+    return max(6.0, len(text.split()) / 2.4 + 0.6)
+
+
+def audio_seconds(path: Path) -> float | None:
+    try:
+        out = subprocess.run(["ffprobe", "-v", "0", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                             capture_output=True, text=True, timeout=20).stdout.strip()
+        return float(out) if out else None
+    except Exception:
+        return None
+
+
+def murf_file(text: str, lang: str = "en-IN") -> tuple[Path, str]:
+    """Synthesize with Murf (cached on disk by voice + text). Returns (path, public url)."""
+    text = text.strip()[:2500]
+    voice = LANGS.get(lang, LANGS["en-IN"])[2]
+    name = hashlib.sha1(f"{voice}|{text}".encode()).hexdigest()[:16] + ".mp3"
+    out = MEDIA / "tts" / name
+    if not out.exists():
+        r = requests.post("https://api.murf.ai/v1/speech/stream",
+                          headers={"api-key": MURF_KEY, "Content-Type": "application/json"},
+                          json={"text": text, "voiceId": voice, "model": MURF_MODEL, "format": "MP3"}, timeout=90)
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+        if "audio" not in r.headers.get("content-type", "") or not r.content:
+            raise ValueError("no audio")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(r.content)
+    return out, f"/media/tts/{name}"
+
+
+def narration_seconds(text: str) -> tuple[float, str | None]:
+    """Real length of the spoken narration when Murf is on (the player plays this exact file), else an estimate."""
+    if MURF_KEY and text.strip():
+        try:
+            path, url = murf_file(text)
+            sec = audio_seconds(path)
+            if sec:
+                return sec, url
+        except Exception as e:
+            print(f"murf timing failed: {e}", flush=True)
+    return estimate_seconds(text), None
 
 
 def _short(v, n=40):
@@ -337,8 +459,40 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
             "comparison": "compare", "text": "bullets"}.get(kind, kind)
     if kind not in KINDS:
         kind = "bullets"
+    # a row of plain values is an array: give it indices so pointers and windows work
+    if kind == "row" and str(v.get("style", "boxes")).lower() in ("boxes", "cells") and not v.get("terminal"):
+        vals = [str(x.get("text") if isinstance(x, dict) else x).strip() for x in (v.get("items") or [])]
+        if vals and all(re.fullmatch(r"-?\d+(\.\d+)?|[A-Za-z]|'.'|\".\"", x) for x in vals):
+            kind = "array"
     out = {"kind": kind}
-    if kind in ("row", "stack", "cycle"):
+    if kind == "array":
+        items = [_short(x.get("text") if isinstance(x, dict) else x, 6) for x in (v.get("items") or [])][:10]
+        out["items"] = [x for x in items] or ["?"]
+        if "indices" in v:
+            out["indices"] = bool(v["indices"])
+    elif kind == "grid":
+        rows = [[_short(c, 5) for c in (r if isinstance(r, list) else [r])][:10] for r in (v.get("rows") or [])][:8]
+        if not rows and isinstance(v.get("size"), list):
+            out["size"] = [max(1, min(8, int(v["size"][0]))), max(1, min(10, int(v["size"][1])))]
+        out["rows"] = rows
+        out["row_labels"] = [_short(x, 6) for x in (v.get("row_labels") or [])][:8]
+        out["col_labels"] = [_short(x, 6) for x in (v.get("col_labels") or [])][:10]
+        if not rows and "size" not in out:
+            out["size"] = [3, 3]
+    elif kind == "icons":
+        items = []
+        for x in (v.get("items") or [])[:6]:
+            if isinstance(x, dict):
+                items.append({"id": _short(x.get("id") or x.get("text"), 20), "icon": _short(x.get("icon"), 20),
+                              "text": _short(x.get("text") or x.get("id"), 16)})
+            elif x:
+                items.append({"id": _short(x, 20), "icon": _short(x, 20), "text": _short(x, 16)})
+        out["items"] = items or [{"id": "a", "icon": "idea", "text": title[:16]}]
+        out["edges"] = [[_short(e[0], 20), _short(e[1], 20)] for e in (v.get("edges") or [])
+                        if isinstance(e, (list, tuple)) and len(e) >= 2][:10]
+        if "arrows" in v:
+            out["arrows"] = bool(v["arrows"])
+    elif kind in ("row", "stack", "cycle"):
         items = [_short(x.get("text") if isinstance(x, dict) else x, 14) for x in (v.get("items") or [])][:7]
         out["items"] = [x for x in items if x] or [title[:14]]
         if kind == "cycle" and len(out["items"]) < 3:
@@ -351,7 +505,7 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
             out["terminal"] = _short(v["terminal"], 8)
     elif kind in ("tree", "network"):
         items = []
-        for x in (v.get("items") or [])[:9]:
+        for x in (v.get("items") or [])[:12 if kind == "tree" else 8]:
             if isinstance(x, dict):
                 items.append({"id": _short(x.get("id") or x.get("text"), 20), "text": _short(x.get("text") or x.get("id"), 10),
                               "parent": _short(x.get("parent"), 20) or None})
@@ -395,7 +549,7 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
         else:
             kind, out = "bullets", {"kind": "bullets"}
     elif kind == "equation":
-        out["lines"] = [_short(x, 80) for x in (v.get("lines") or []) if str(x).strip()][:4] or [title]
+        out["lines"] = [_short(x, 80) for x in (v.get("lines") or []) if str(x).strip()][:5] or [title]
     elif kind == "compare":
         for side in ("left", "right"):
             c = v.get(side) if isinstance(v.get(side), dict) else {}
@@ -405,9 +559,20 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
         if not pts:
             pts = [_short(s_, 44) for s_ in re.split(r"(?<=[.!?])\s+", narration) if s_.strip()][:4]
         out["points"] = pts or [title]
-    steps = [s_ for s_ in (d.get("steps") or []) if isinstance(s_, dict) and s_.get("op")][:10]
-    return {"title": _short(title, 44), "visual": out, "steps": steps, "takeaway": _short(d.get("takeaway"), 60),
-            "duration": narration_seconds(narration)}
+    spec = {"title": _short(title, 48), "kicker": _short(d.get("kicker"), 36), "visual": out,
+            "takeaway": _short(d.get("takeaway"), 60)}
+    p = d.get("panel") if isinstance(d.get("panel"), dict) else None
+    if p and str(p.get("kind")) in ("code", "map", "vars", "stack") and out["kind"] != "compare":
+        pk = str(p["kind"])
+        items = p.get("items") or []
+        if pk == "code":
+            items = [str(x)[:46] for x in items if isinstance(x, (str, int, float))][:12]
+        elif pk in ("map", "vars"):
+            items = [[_short(x[0], 12), _short(x[1], 14)] for x in items if isinstance(x, (list, tuple)) and len(x) >= 2][:8]
+        else:
+            items = [_short(x, 12) for x in items][:7]
+        spec["panel"] = {"kind": pk, "title": _short(p.get("title"), 30), "items": items}
+    return spec
 
 
 # ----------------------------------------------------------------------------- jobs
@@ -416,63 +581,156 @@ def update(job_id: str, **kw):
         jobs[job_id].update(kw)
 
 
-def build_scene(job_id: str, n: int, total: int, d: dict) -> dict:
-    title = _short(d.get("title"), 44) or f"Part {n}"
-    narration = str(d.get("narration") or title)
+def beats_of(d: dict) -> list[dict]:
+    beats = [b for b in (d.get("beats") or []) if isinstance(b, dict) and str(b.get("say") or "").strip()]
+    if beats:
+        return [{"say": str(b["say"]).strip(), "do": [x for x in (b.get("do") or []) if isinstance(x, dict) and x.get("op")]}
+                for b in beats[:10]]
+    # older shape: narration + steps, spread the steps over the sentences
+    sents = [x for x in re.split(r"(?<=[.!?])\s+", str(d.get("narration") or d.get("title") or "")) if x.strip()] or ["."]
+    steps = [x for x in (d.get("steps") or []) if isinstance(x, dict) and x.get("op")]
+    out = [{"say": t, "do": []} for t in sents]
+    for i, st in enumerate(steps):
+        out[min(len(out) - 1, i * len(out) // max(len(steps), 1))]["do"].append(st)
+    return out
+
+
+def timed_steps(beats: list[dict], seconds: float) -> list[dict]:
+    """Each step starts while its sentence is being spoken (word share of the real audio length)."""
+    words = [max(1, len(b["say"].split())) for b in beats]
+    total = sum(words)
+    steps, acc = [], 0
+    for b, w in zip(beats, words):
+        start, end = seconds * acc / total, seconds * (acc + w) / total
+        for k, st in enumerate(b["do"][:4]):
+            steps.append({**st, "at": round(min(end - 0.3, start + 0.25 + k * 1.1), 2)})
+        acc += w
+    return steps[:16]
+
+
+def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
+    """Narration, quiz and the render spec for one scene (runs in the writer thread, includes the TTS call)."""
+    title = _short(d.get("title"), 48) or f"Part {slot + 1}"
+    beats = beats_of(d)
+    narration = " ".join(b["say"] for b in beats)
+    seconds, audio_url = narration_seconds(narration)
     choices = [str(c) for c in (d.get("choices") or [])][:4]
     if len(choices) < 2:
         choices = ["I understand this part", "I need to see it again"]
     ci = d.get("correct_index", 0)
-    scene = {
-        "scene_number": n,
-        "title": title,
-        "narration": narration,
+    spec = normalize_spec(d, title, narration)
+    spec["steps"] = timed_steps(beats, seconds)
+    spec["duration"] = round(seconds + 0.9, 2)
+    info = {
+        "title": title, "narration": narration, "audio_url": audio_url,
         "assessment": {"multiple_choice": {
             "question": d.get("question") or f"Did this explain {title.lower()}?",
             "choices": choices,
             "correct_index": int(ci) if str(ci).isdigit() and int(ci) < len(choices) else 0,
         }},
-        "video_url": None,
     }
+    return info, spec
+
+
+def render_scene(job_id: str, slot: int, spec: dict, narration: str):
+    n = slot + 1
     out = MEDIA / job_id / f"Scene{n}.mp4"
-    spec = normalize_spec(d, title, narration)
     ok, err = render(spec_code(spec), out)
     if not ok:  # the engine skips bad steps itself; this catches anything else: no steps, then plain text
         print(f"scene {n} render failed: {err[-600:]}", flush=True)
-        ok, err = render(spec_code({**spec, "steps": []}), out)
+        ok, err = render(spec_code({**spec, "steps": [], "panel": None}), out)
     if not ok:
-        ok, _ = render(safe_scene(n, title, narration), out)
-    if ok:
-        scene["video_url"] = f"/media/{job_id}/Scene{n}.mp4"
+        ok, _ = render(safe_scene(n, spec.get("title", ""), narration), out)
     with jobs_lock:
-        jobs[job_id]["done_scenes"] += 1
-        done = jobs[job_id]["done_scenes"]
-    update(job_id, stage=f"Animated scene {done} of {total}", progress=0.35 + 0.65 * done / total)
-    return scene
+        j = jobs.get(job_id)
+        if not j:
+            return
+        sc = j["scenes"][slot]
+        sc["video_url"] = f"/media/{job_id}/Scene{n}.mp4" if ok else None
+        sc["status"] = "ready" if ok else "failed"
+        j["done_scenes"] += 1
+        done, total = j["done_scenes"], len(j["scenes"])
+        j["stage"] = f"Animated {done} of {total} scenes"
+        j["progress"] = 0.15 + 0.85 * done / total
+        if done >= total:
+            j["status"], j["stage"], j["progress"] = "done", "Ready", 1.0
+            recent[j["cache"]] = job_id
 
 
-def run_job(job_id: str, req: str, key: str | None):
+def write_chunk(job_id: str, key: str | None, plan: dict, chunk: list[tuple[int, dict]]):
+    outline = "; ".join(f"{c.get('title')}: " + ", ".join(x.get("title", "") for x in c.get("scenes", []))
+                        for c in plan.get("chapters", []))[:2500]
+    todo = "\n".join(f"{k + 1}. [{x.get('role', 'explain')}] {x.get('title', '')}: {x.get('goal', '')}" for k, (_, x) in enumerate(chunk))
+    prompt = SCENES.format(topic=plan.get("topic", ""), audience=plan.get("audience", "curious student"),
+                           outline=outline, count=len(chunk), chapter=chunk[0][1].get("chapter", ""), todo=todo)
+    got = []
+    for attempt in range(4):
+        try:
+            got = [x for x in ask_json(prompt, key, max_tokens=2200 * len(chunk) + 1200,
+                                       temperature=0.6 + 0.1 * attempt).get("scenes", []) if isinstance(x, dict)]
+        except BadKey:
+            key = None  # a broken visitor key should not sink a long lesson; go keyless
+        except (FreeQuota, NeedKey) as e:
+            print(f"scene batch rate limited, waiting: {e}", flush=True)
+            time.sleep(20 * (attempt + 1))
+        except Exception as e:
+            print(f"scene batch unusable: {e}", flush=True)
+        if got:
+            break
+    for k, (slot, plan_scene) in enumerate(chunk):
+        d = got[k] if k < len(got) else {"title": plan_scene.get("title"), "narration": plan_scene.get("goal"),
+                                         "visual": {"kind": "bullets", "points": []}}
+        d.setdefault("title", plan_scene.get("title"))
+        if not d.get("kicker"):
+            d["kicker"] = plan_scene.get("chapter") if plan.get("kind") == "syllabus" else str(plan_scene.get("role", "")).title()
+        info, spec = write_scene(job_id, slot, d)
+        with jobs_lock:
+            if job_id in jobs:
+                jobs[job_id]["scenes"][slot].update(info, status="rendering")
+        render_pool.submit(render_scene, job_id, slot, spec, info["narration"])
+
+
+def run_job(job_id: str, req: str, key: str | None, want: int):
     try:
-        update(job_id, status="running", stage="Writing the lesson", progress=0.05)
-        lesson = {}
-        for _ in range(2):  # one LLM call per lesson; retry once if the reply is unusable
+        update(job_id, status="running", stage="Planning the lesson", progress=0.04)
+        plan = {}
+        for _ in range(2):
             try:
-                lesson = ask_json(LESSON.format(req=req.replace('"', "'")[:500]), key, max_tokens=8000)
+                plan = ask_json(PLAN.format(req=req.replace('"""', "'")[:6000], budget=budget_text(want)), key, max_tokens=5000)
             except (FreeQuota, BadKey, NeedKey):
                 raise
             except Exception as e:
-                print(f"lesson reply unusable: {e}", flush=True)
-            if [x for x in lesson.get("scenes", []) if isinstance(x, dict) and x.get("title")]:
+                print(f"plan unusable: {e}", flush=True)
+            if any(isinstance(c, dict) and c.get("scenes") for c in plan.get("chapters", [])):
                 break
-        scenes = [x for x in lesson.get("scenes", []) if isinstance(x, dict) and x.get("title")][:3]
-        if not scenes:
+        flat = []
+        for c in plan.get("chapters", []):
+            if not isinstance(c, dict):
+                continue
+            for x in c.get("scenes", []):
+                if isinstance(x, dict) and x.get("title"):
+                    flat.append({**x, "chapter": _short(c.get("title"), 40)})
+        flat = flat[: (want or MAX_SCENES)]
+        if not flat:
             raise RuntimeError("Could not plan a lesson for that request. Try rephrasing it.")
-        update(job_id, topic=lesson.get("topic", req), audience=lesson.get("audience", ""),
-               stage="Animating scenes", progress=0.35)
-        futures = [pool.submit(build_scene, job_id, i + 1, len(scenes), x) for i, x in enumerate(scenes)]
-        update(job_id, status="done", stage="Ready", progress=1.0, scenes=[f.result() for f in futures])
-        with jobs_lock:
-            recent[cache_key(req)] = job_id
+        scenes = [{"scene_number": i + 1, "title": _short(x.get("title"), 48), "chapter": x["chapter"], "role": x.get("role", ""),
+                   "narration": "", "video_url": None, "audio_url": None, "status": "writing",
+                   "assessment": {"multiple_choice": {"question": "", "choices": [], "correct_index": 0}}}
+                  for i, x in enumerate(flat)]
+        update(job_id, topic=plan.get("topic", req[:80]), audience=plan.get("audience", ""), kind=plan.get("kind", ""),
+               scenes=scenes, total=len(scenes), stage=f"Writing {len(scenes)} scenes", progress=0.15)
+        # chunks never cross chapters and hold at most 3 scenes, so the first videos start rendering quickly
+        chunks, cur = [], []
+        for i, x in enumerate(flat):
+            if cur and (len(cur) >= 3 or cur[-1][1]["chapter"] != x["chapter"]):
+                chunks.append(cur)
+                cur = []
+            cur.append((i, x))
+        if cur:
+            chunks.append(cur)
+        futs = [writer_pool.submit(write_chunk, job_id, key, plan, ch) for ch in chunks]
+        for f in futs:
+            f.result()
     except NeedKey:
         update(job_id, status="error", stage="Failed", error="Add your Gemini API key to generate lessons.", code="NEED_KEY")
     except FreeQuota as e:
@@ -480,6 +738,7 @@ def run_job(job_id: str, req: str, key: str | None):
     except BadKey as e:
         update(job_id, status="error", stage="Failed", error=str(e), code="BAD_KEY")
     except Exception as e:
+        print(f"job {job_id} failed: {e}", flush=True)
         update(job_id, status="error", stage="Failed", error=str(e))
 
 
@@ -505,6 +764,7 @@ threading.Thread(target=sweep, daemon=True).start()
 # ----------------------------------------------------------------------------- routes
 class GenerateIn(BaseModel):
     prompt: str
+    scenes: int = 0   # 0 = let the planner decide
 
 
 class ChatIn(BaseModel):
@@ -533,18 +793,20 @@ def health():
 
 @app.post("/generate")
 def generate(body: GenerateIn, x_gemini_key: str | None = Header(default=None)):
-    req = body.prompt.strip()
+    req = body.prompt.strip()[:6000]
     if not req:
         raise HTTPException(400, "Tell me what you want to learn.")
+    want = max(0, min(MAX_SCENES, int(body.scenes or 0)))
+    ck = f"{want}|{cache_key(req)}"
     with jobs_lock:
-        prev = jobs.get(recent.get(cache_key(req), ""))
+        prev = jobs.get(recent.get(ck, ""))
         if prev and prev["status"] == "done":
             return {"job_id": prev["id"]}
     job_id = uuid.uuid4().hex[:12]
     with jobs_lock:
         jobs[job_id] = {"id": job_id, "status": "queued", "stage": "Queued", "progress": 0.0,
-                        "prompt": req, "scenes": [], "done_scenes": 0, "created": time.time()}
-    pool.submit(run_job, job_id, req, x_gemini_key)
+                        "prompt": req, "scenes": [], "done_scenes": 0, "created": time.time(), "cache": ck}
+    pool.submit(run_job, job_id, req, x_gemini_key, want)
     return {"job_id": job_id}
 
 
@@ -554,7 +816,7 @@ def job(job_id: str):
         j = jobs.get(job_id)
         if not j:
             raise HTTPException(404, "That lesson has expired. Generate it again.")
-        return {k: v for k, v in j.items() if k != "created"}
+        return {k: v for k, v in j.items() if k not in ("created", "cache")}
 
 
 @app.post("/chat")
@@ -620,22 +882,8 @@ def tts(body: TtsIn):
     if not MURF_KEY:
         raise HTTPException(503, "No TTS key, use the browser voice")
     try:
-        text = body.text.strip()[:2500]
-        voice = LANGS.get(body.lang, LANGS["en-IN"])[2]
-        name = hashlib.sha1(f"{voice}|{text}".encode()).hexdigest()[:16] + ".mp3"
-        out = MEDIA / "tts" / name
-        if not out.exists():
-            r = requests.post("https://api.murf.ai/v1/speech/stream",
-                              headers={"api-key": MURF_KEY, "Content-Type": "application/json"},
-                              json={"text": text, "voiceId": voice, "model": MURF_MODEL, "format": "MP3"},
-                              timeout=60)
-            if r.status_code != 200:
-                raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]} (key len {len(MURF_KEY)}, starts {MURF_KEY[:4]})")
-            if "audio" not in r.headers.get("content-type", "") or not r.content:
-                raise ValueError("no audio")
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(r.content)
-        return {"audio_url": f"/media/tts/{name}"}
+        _, url = murf_file(body.text, body.lang)
+        return {"audio_url": url}
     except Exception as e:
         print(f"murf failed: {e}", flush=True)
         raise HTTPException(503, "TTS unavailable, use the browser voice")
