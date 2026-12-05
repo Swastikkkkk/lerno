@@ -1265,7 +1265,7 @@ class Array(Nodes):
         self.marks = {}        # nid -> color
 
     def room(self):
-        return (0.4, LABEL_H + 0.35 + 1.5)
+        return (0.4, LABEL_H + 0.35 + 2.0)
 
     def lift(self):
         return 0.55
@@ -1277,15 +1277,17 @@ class Array(Nodes):
         return ["top"]
 
     def ptr_mob(self, name, nid, color, level):
+        """One arrow per cell; extra pointers on the same cell add their name under the first (arrow hidden)."""
         cell = self.mob_of(nid)
         idx = next((m for i, m in enumerate(self.index_mobs) if self.nodes[i]["id"] == nid), None) if self.index_mobs else None
         top = (idx.get_bottom()[1] if idx is not None else cell.get_bottom()[1]) - 0.08
-        length = 0.55 + level * 0.5
         x = cell.get_center()[0]
-        ar = Arrow(np.array([x, top - length, 0]), np.array([x, top, 0]), buff=0, color=color, stroke_width=5,
+        ar = Arrow(np.array([x, top - 0.6, 0]), np.array([x, top, 0]), buff=0, color=color, stroke_width=5,
                    tip_length=0.2, max_tip_length_to_length_ratio=0.5)
         lab = txt(name, 26, color, weight=SEMIBOLD, n=8)
-        lab.next_to(ar, DOWN, buff=0.06)
+        lab.next_to(ar, DOWN, buff=0.06).shift(DOWN * 0.36 * level)
+        if level:
+            ar.set_opacity(0)
         return VGroup(ar, lab)
 
     def op_pointer(self, st):
@@ -1294,15 +1296,17 @@ class Array(Nodes):
         if not nid:
             return
         p = self.pointers.get(name)
+        # pointers that share a cell stack at different depths so their names never overlap
+        taken = {q["level"] for k, q in self.pointers.items() if k != name and q["nid"] == nid}
+        level = next(l for l in range(6) if l not in taken)
         if p is None:
-            level = len(self.pointers) % 2
             color = PALETTE[(len(self.pointers) + 1) % len(PALETTE)]
             m = self.ptr_mob(name, nid, color, level)
             self.pointers[name] = {"nid": nid, "mob": m, "color": color, "level": level}
             self.sc.play(GrowFromEdge(m, DOWN), run_time=0.5)
         else:
-            new = self.ptr_mob(name, nid, p["color"], p["level"])
-            p["nid"] = nid
+            new = self.ptr_mob(name, nid, p["color"], level)
+            p["nid"], p["level"] = nid, level
             self.sc.play(Transform(p["mob"], new), run_time=0.55)
 
     op_move = op_pointer
