@@ -1673,6 +1673,16 @@ class Flow(Visual):
                 self.edges.append((clean(e[0], 24), clean(e[1], 24), clean(e[2], 8) if len(e) > 2 else ""))
         if not self.edges and len(ids) > 1:  # a plain list of steps reads top to bottom as a chain
             self.edges = [(ids[i], ids[i + 1], "") for i in range(len(ids) - 1)]
+        for n in self.items:  # a question is a decision, whatever shape the writer gave it
+            if n["text"].rstrip().endswith("?") and n["shape"] in ("step", "io"):
+                n["shape"] = "decision"
+        shape = {n["id"]: n["shape"] for n in self.items}
+        for d in [i for i in ids if shape[i] == "decision"]:  # two unlabelled branches out of a decision: yes, then no
+            out = [k for k, e in enumerate(self.edges) if e[0] == d]
+            if len(out) == 2 and not any(self.edges[k][2] for k in out):
+                for k, lab in zip(out, ("yes", "no")):
+                    a, b, _ = self.edges[k]
+                    self.edges[k] = (a, b, lab)
         self.mobs, self.hl, self.marks, self.edge_mobs = {}, set(), {}, []
 
     def find(self, t):
