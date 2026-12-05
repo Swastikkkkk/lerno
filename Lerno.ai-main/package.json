@@ -13,7 +13,7 @@
   "dependencies": {
     "@11labs/react": "^0.1.0",
     "@google/generative-ai": "^0.24.0",
-    "@instantdb/react": "^1.0.67",
+    "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.0.14",
     "@tsparticles/react": "^3.0.0",
     "@tsparticles/slim": "^3.8.1",
@@ -58,7 +58,6 @@
     "eslint-plugin-react-hooks": "^5.0.0",
     "eslint-plugin-react-refresh": "^0.4.16",
     "globals": "^15.14.0",
-    "instant-cli": "^1.0.67",
     "typescript-eslint": "^8.18.2"
   },
   "engines": {
