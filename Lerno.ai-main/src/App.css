@@ -135,3 +135,15 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* Apple SF everywhere (system stack), crisp text on black */
+html, body, #root, button, input, textarea, select {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+body {
+  background: #000;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+.font-mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }

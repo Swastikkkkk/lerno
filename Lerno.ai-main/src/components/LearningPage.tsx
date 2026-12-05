@@ -3,18 +3,22 @@ import AIChatbot from "./AIChatbot";
 import { HoverBorderGradient } from "@/ui/hover-border-gradient";
 import { AnimatedShinyText } from "@/ui/animated-shiny-text";
 import { cn } from "@/lib/utils";
-import { useLocation, useSearchParams } from "react-router-dom";
-import { createLesson, getLesson, persistVideos, updateLesson } from "@/lib/lessons";
+import { useLocation, useParams, useSearchParams } from "react-router-dom";
+import { createLesson, getLesson, getSharedLesson, persistVideos, updateLesson } from "@/lib/lessons";
 import { useAuth } from "@/lib/auth";
 import { Link } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { mediaUrl, speak, stopSpeaking, translate, getLang, getJob, isSceneReady, LANG_EVENT, type Scene } from "@/lib/api";
 import LanguagePicker from "./LanguagePicker";
+import ShareSheet from "./ShareSheet";
+import { Share2 } from "lucide-react";
 import LessonPlayer from "./LessonPlayer";
 
-type PageProps = { scenes?: Scene[]; lessonId?: string | null; initialNotes?: string; live?: boolean };
+type PageProps = { scenes?: Scene[]; lessonId?: string | null; initialNotes?: string; live?: boolean; shared?: boolean; title?: string };
 
-const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false }: PageProps) => {
+const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false, shared = false, title = "" }: PageProps) => {
+  const { user: me } = useAuth();
+  const [shareOpen, setShareOpen] = useState(false);
   const location = useLocation();
   const { user } = useAuth();
   const [tab, setTab] = useState<"narration" | "scenes" | "notes">("narration");
@@ -143,7 +147,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
     let audio: HTMLAudioElement | null = null;
     setNarration(null);
     if (shown.key === slideKey && shown.narration && ready) {
-      speak(shown.narration, signal, lang).then((a) => {
+      speak(shown.narration, signal, lang, currentSlide.audio_url).then((a) => {
         if (signal.cancelled) stopSpeaking(a);
         else { audio = a; setNarration(a); }
       });
@@ -199,8 +203,26 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
             </AnimatePresence>
           </AnimatedShinyText>
         </div>
-        <LanguagePicker className="md:absolute md:right-0" />
+        <div className="flex items-center gap-2 md:absolute md:right-0">
+          {!shared && (
+            <button
+              onClick={() => setShareOpen(true)}
+              className="flex items-center gap-1.5 rounded-full border border-white/10 bg-neutral-900 px-3.5 py-2 text-sm text-white/80 transition-colors hover:bg-neutral-800 hover:text-white"
+            >
+              <Share2 className="h-4 w-4" /> Share
+            </button>
+          )}
+          <LanguagePicker />
+        </div>
       </div>
+      <ShareSheet
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        lessonId={lessonId}
+        title={title || FetchData[0]?.title || "Lesson"}
+        signedIn={!!me}
+        scenes={FetchData.length}
+      />
       <AnimatePresence mode="wait" custom={direction}>
         <motion.div
           key={currentSlideIndex}
@@ -232,7 +254,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
 
           {/* Narration Box */}
           <div className="relative group overflow-hidden rounded-xl border border-white/10 p-6 h-72 md:h-full md:min-h-0 bg-zinc-900/50 backdrop-blur-sm transition-all duration-300 hover:border-white/30 hover:bg-zinc-900/70">
-            <div className="absolute inset-0 bg-gradient-to-br from-green-500/20 via-emerald-500/20 to-teal-500/20 opacity-0 group-hover:opacity-100 transition-opacity duration-500"></div>
+            <div className="absolute inset-0 bg-white/[0.02] opacity-0 group-hover:opacity-100 transition-opacity duration-500"></div>
             <div className="absolute inset-0 bg-grid-white/[0.02] bg-[size:20px_20px]"></div>
             <div className="relative z-10 h-full flex flex-col">
               <div className="flex items-center gap-2 mb-3">
@@ -253,7 +275,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
                   </svg>
                 </div>
                 <div className="flex items-center gap-1 rounded-full bg-white/[0.05] p-0.5">
-                  {(["narration", "scenes", "notes"] as const).map((t) => (
+                  {(shared ? (["narration", "scenes"] as const) : (["narration", "scenes", "notes"] as const)).map((t) => (
                     <button
                       key={t}
                       onClick={() => setTab(t)}
@@ -349,11 +371,11 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
               </HoverBorderGradient>
               </div>
             </div>
-            <div className="absolute -inset-px bg-gradient-to-r from-green-500/30 via-transparent to-emerald-500/30 rounded-xl opacity-0 group-hover:opacity-100 blur-xl transition-opacity duration-500"></div>
+            <div className="absolute -inset-px bg-white/[0.03] rounded-xl opacity-0 group-hover:opacity-100 blur-xl transition-opacity duration-500"></div>
           </div>
           {/* Box 2: MCQ Question & Answers */}
           <div className="relative group overflow-hidden rounded-xl border border-white/10 md:col-span-2 p-5 min-h-[18rem] md:min-h-0 md:h-full bg-zinc-900/50 backdrop-blur-sm transition-all duration-300 hover:border-white/30 hover:bg-zinc-900/70">
-            <div className="absolute inset-0 bg-gradient-to-br from-blue-500/20 via-purple-500/20 to-cyan-500/20 opacity-0 group-hover:opacity-100 transition-opacity duration-500"></div>
+            <div className="absolute inset-0 bg-white/[0.02] opacity-0 group-hover:opacity-100 transition-opacity duration-500"></div>
             <div className="absolute inset-0 bg-grid-white/[0.02] bg-[size:20px_20px]"></div>
             <div className="relative z-10 flex flex-col h-full">
               <h3 className="text-lg font-medium text-white mb-2">Question</h3>
@@ -386,7 +408,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
                 ))}
               </div>
             </div>
-            <div className="absolute -inset-px bg-gradient-to-r from-blue-500/30 via-transparent to-purple-500/30 rounded-xl opacity-0 group-hover:opacity-100 blur-xl transition-opacity duration-500"></div>
+            <div className="absolute -inset-px bg-white/[0.03] rounded-xl opacity-0 group-hover:opacity-100 blur-xl transition-opacity duration-500"></div>
           </div>
           {/* Box 3: AI Chatbot */}
           <div className="md:col-span-1 h-96 md:h-full md:min-h-0">
@@ -454,7 +476,7 @@ export default function LearningRoute() {
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (jobId || fresh) {
-    return <LearningPage key={jobId || "fresh"} scenes={liveScenes} lessonId={savedId} live={live} />;
+    return <LearningPage key={jobId || "fresh"} scenes={liveScenes} lessonId={savedId} live={live} title={location.state?.topic} />;
   }
   if (id && !data) {
     return (
@@ -464,4 +486,38 @@ export default function LearningRoute() {
     );
   }
   return <LearningPage key={id || "fresh"} scenes={data?.scenes} lessonId={id} initialNotes={data?.notes || ""} />;
+}
+
+
+/** /s/:id: a lesson someone shared. Anyone can watch it; notes are not included. */
+export function SharedLessonRoute() {
+  const { id } = useParams();
+  const [data, setData] = useState<{ scenes: Scene[]; title: string } | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!id) return;
+    getSharedLesson(id).then((l) => (l ? setData({ scenes: l.scenes, title: l.title }) : setFailed(true))).catch(() => setFailed(true));
+  }, [id]);
+  if (!data) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-4 bg-black px-6 text-center text-white/60">
+        {failed ? (
+          <>
+            <p>This lesson isn't shared, or the link is wrong.</p>
+            <Link to="/chat" className="rounded-full bg-white px-5 py-2 text-sm font-medium text-black">Make your own lesson</Link>
+          </>
+        ) : (
+          <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/20 border-t-white" />
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="relative">
+      <LearningPage key={id} scenes={data.scenes} shared title={data.title} />
+      <Link to="/chat" className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/10 bg-black/80 px-4 py-2 text-sm text-white/80 backdrop-blur transition-colors hover:text-white">
+        Shared with Xplainr. Make your own lesson
+      </Link>
+    </div>
+  );
 }

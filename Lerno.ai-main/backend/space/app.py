@@ -2,15 +2,33 @@
 On boot it pulls main.py, scene_engine.py and icons.json (plus the Inter font) from GitHub (EXPLAINR_REF, default
 main), so deploying the backend is just restarting the Space. Gradio owns the server there, so ExplAInr's FastAPI
 routes are added to the app Gradio creates, plus open CORS for the Vercel frontend."""
+import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import urllib.request
 from pathlib import Path
 
 _REF = os.getenv("EXPLAINR_REF", "main")
-_RAW = f"https://raw.githubusercontent.com/Swastikkkkk/lerno/{_REF}/Lerno.ai-main/backend/"
+_REPO = "Swastikkkkk/lerno"
+_PATH = "Lerno.ai-main/backend"
 _HERE = Path(__file__).resolve().parent
+
+
+def _latest_sha():
+    """Newest commit that touched the backend (GitHub API, no token needed at this rate)."""
+    url = f"https://api.github.com/repos/{_REPO}/commits?sha={_REF}&path={_PATH}&per_page=1"
+    return json.loads(urllib.request.urlopen(url, timeout=20).read())[0]["sha"]
+
+
+try:
+    _BOOT_SHA = _latest_sha()
+except Exception as e:
+    print(f"could not read latest commit: {e}", flush=True)
+    _BOOT_SHA = None
+_RAW = f"https://raw.githubusercontent.com/{_REPO}/{_BOOT_SHA or _REF}/{_PATH}/"
 
 
 def _fetch(name: str, dest: Path):
@@ -18,7 +36,7 @@ def _fetch(name: str, dest: Path):
         data = urllib.request.urlopen(_RAW + name, timeout=30).read()
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
-        print(f"fetched {name} @ {_REF} ({len(data)} bytes)", flush=True)
+        print(f"fetched {name} @ {(_BOOT_SHA or _REF)[:7]} ({len(data)} bytes)", flush=True)
     except Exception as e:  # keep whatever copy is already there
         print(f"could not fetch {name}: {e}", flush=True)
 
@@ -59,6 +77,28 @@ def _create_with_lerno(*args, **kwargs):
 
 
 gr_routes.App.create_app = staticmethod(_create_with_lerno)
+
+
+def _auto_update():
+    """Deploy = push to GitHub: when the backend changes and no lesson is being made, restart on the new code."""
+    while True:
+        time.sleep(300)
+        try:
+            sha = _latest_sha()
+        except Exception:
+            continue
+        if not sha or not _BOOT_SHA or sha == _BOOT_SHA:
+            continue
+        from main import jobs, jobs_lock
+        with jobs_lock:
+            busy = any(j.get("status") in ("queued", "running") for j in jobs.values())
+        if busy:
+            continue
+        print(f"backend changed on GitHub ({sha[:7]}), restarting", flush=True)
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+threading.Thread(target=_auto_update, daemon=True).start()
 
 with gr.Blocks(title="ExplAInr backend") as demo:
     gr.Markdown("ExplAInr backend is running. API: /health, /generate, /jobs/{id}, /chat")

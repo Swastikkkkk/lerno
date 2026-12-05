@@ -1,10 +1,14 @@
-import React, { useState } from "react";
+import gsap from "gsap";
+import { SplitText } from "gsap/SplitText";
+import { useGSAP } from "@gsap/react";
+import React, { useEffect, useRef, useState } from "react";
 import { PlaceholdersAndVanishInput } from "./PlaceholdersAndVanishInput";
 import { SparklesCore } from "../ui/sparkles";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { startLesson, waitForFirstScene } from "@/lib/api";
 import LanguagePicker from "./LanguagePicker";
 import { MultiStepLoader } from "@/ui/multi-step-loader";
+gsap.registerPlugin(SplitText, useGSAP);
 
 const LENGTHS = [
   { value: 0, label: "Auto", hint: "Picks the length: a full walkthrough for one topic, every topic for a syllabus" },
@@ -14,6 +18,8 @@ const LENGTHS = [
   { value: 20, label: "20", hint: "Long lesson, around 10 minutes" },
   { value: 40, label: "40", hint: "One-shot for a full syllabus, around 20 minutes" },
 ];
+
+const EXAMPLES = ["LeetCode 1: Two Sum", "Linked list insertion", "Dijkstra's algorithm", "Ohm's law with numericals"];
 
 export default function PlaceholdersAndVanishInputDemo() {
   const navigate = useNavigate();
@@ -41,17 +47,17 @@ export default function PlaceholdersAndVanishInputDemo() {
     setInputValue(e.target.value);
   };
 
-  const onSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!inputValue.trim()) return;
+  const generate = async (text: string) => {
+    if (!text.trim() || isLoading) return;
+    setInputValue(text);
     setIsLoading(true);
     setError("");
     setStage("Writing the lesson");
 
     try {
-      const jobId = await startLesson(inputValue, length);
+      const jobId = await startLesson(text, length);
       const job = await waitForFirstScene(jobId, (j) => setStage(j.stage));
-      navigate("/learning", { state: { query: inputValue, topic: job.topic, responseData: job.scenes, jobId } });
+      navigate("/learning", { state: { query: text, topic: job.topic, responseData: job.scenes, jobId } });
     } catch (err) {
       const detail = (err as { response?: { data?: { detail?: { message?: string } | string } } })?.response?.data?.detail;
       const msg = typeof detail === "string" ? detail : detail?.message;
@@ -59,6 +65,29 @@ export default function PlaceholdersAndVanishInputDemo() {
       setIsLoading(false);
     }
   };
+
+  const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    generate(inputValue);
+  };
+
+  // a prompt typed on the landing page starts right away
+  const location = useLocation();
+  useEffect(() => {
+    const p = (location.state as { prompt?: string } | null)?.prompt;
+    if (p) {
+      window.history.replaceState({}, "");
+      generate(p);
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const heading = useRef<HTMLHeadingElement>(null);
+  useGSAP(() => {
+    const split = SplitText.create(heading.current, { type: "chars" });
+    gsap.from(split.chars, { yPercent: 100, opacity: 0, stagger: 0.02, duration: 0.7, ease: "power3.out" });
+    gsap.from(".chat-fade", { y: 14, opacity: 0, duration: 0.6, delay: 0.35, stagger: 0.08, ease: "power3.out" });
+    return () => split.revert();
+  });
 
   return (
     <div className="h-full min-h-screen relative w-full bg-black flex flex-col items-center justify-center overflow-hidden rounded-md">
@@ -71,21 +100,33 @@ export default function PlaceholdersAndVanishInputDemo() {
           background="transparent"
           minSize={0.6}
           maxSize={1.4}
-          particleDensity={100}
+          particleDensity={60}
           className="w-full h-full"
           particleColor="#FFFFFF"
         />
       </div>
-      <h2 className="mb-10 text-md text-center sm:text-5xl text-white ">
+      <h2 ref={heading} className="relative z-10 mb-3 px-4 text-center text-4xl font-semibold tracking-tight text-white sm:text-6xl">
         What do you want to learn?
       </h2>
-      <PlaceholdersAndVanishInput
-        placeholders={placeholders}
-        onChange={handleChange}
-        onSubmit={onSubmit}
-      />
+      <p className="chat-fade relative z-10 mb-9 px-4 text-center text-base text-white/50">
+        A concept, a LeetCode problem, or paste a whole syllabus.
+      </p>
+      <div className="chat-fade relative z-10 w-full">
+        <PlaceholdersAndVanishInput
+          placeholders={placeholders}
+          onChange={handleChange}
+          onSubmit={onSubmit}
+        />
+      </div>
+      <div className="chat-fade relative z-10 mt-4 flex max-w-xl flex-wrap justify-center gap-2 px-4">
+        {EXAMPLES.map((ex) => (
+          <button key={ex} type="button" onClick={() => generate(ex)} className="rounded-full border border-white/10 px-3 py-1 text-sm text-white/55 transition-colors hover:border-white/25 hover:text-white">
+            {ex}
+          </button>
+        ))}
+      </div>
 
-      <div className="relative z-10 mt-5 flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-white/[0.04] p-1 backdrop-blur">
+      <div className="chat-fade relative z-10 mt-7 flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-white/[0.04] p-1 backdrop-blur">
         {LENGTHS.map((o) => (
           <button
             key={o.value}
