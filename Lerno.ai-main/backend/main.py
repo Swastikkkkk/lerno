@@ -230,6 +230,8 @@ Decide what the request is:
 
 Then plan the scenes. Every scene is one short animated video (20 to 60 seconds) with narration.
 Scene roles:
+- roadmap: ALWAYS the first scene. Why this topic matters, then a flowchart of the parts coming next, saying in one line
+  what each part adds and how they connect ("first the problem, then why the obvious way is slow, then the trick...")
 - context: why this exists, the problem it solves, where it is used in the real world, a bit of history if useful
 - explain: one sub-idea or operation, drawn as a diagram
 - example: a worked example with concrete values that walks through the idea just explained, step by step
@@ -243,9 +245,15 @@ Scene roles:
 - recap: the 3 or 4 things to remember
 
 Rules:
+- Scene 1 is always the roadmap. Every later goal must say how it builds on the previous scene and what it sets up next.
+- The lesson is one story, not separate lectures: each idea is introduced only after the idea it depends on.
+- Assume a beginner. Any key idea (e.g. "complement", "hashing", "recursion") gets its own explain scene with tiny numbers
+  before it is used inside a bigger walkthrough.
 - An explain scene is always followed by an example scene for the same idea. Never leave an idea without a concrete example.
 - (a) context -> explain/example pairs for each core idea and operation -> numerical or complexity -> recap.
-- (b) problem -> brute -> insight -> dryrun (1 to 3 scenes, split long traces) -> code -> complexity.
+- (b) roadmap -> problem -> brute -> insight (the key idea alone, e.g. the complement, with small numbers) -> the data
+  structure that makes it fast (e.g. hash map), with a flowchart of the algorithm -> dryrun (1 to 3 scenes) -> code ->
+  complexity and edge cases.
 - (c) one chapter per topic: explain + example for each topic, plus numerical for topics that have important numericals; add a context scene for the first chapter and a recap at the end.
 - Go beyond the textbook definition: cover how it works inside, operations, trade-offs, common mistakes.
 - (c) Every listed topic gets its own chapter, in order. Never drop or merge a topic, even if the list is long.
@@ -268,6 +276,15 @@ animation steps that should happen while that sentence is spoken. Teach like a g
 no filler, no "in this video". Examples use real values and show every intermediate state. Numericals show given
 values, the formula, the substitution and the answer (use an equation visual).
 
+How to teach (this matters most):
+- Slow and clear for a beginner. Short sentences (8 to 16 words), plain words, one idea per sentence.
+- Define every term the first time it appears, with a tiny example ("the complement is target minus the number: 9 - 2 = 7").
+- First beat: connect to the previous scene ("We saw the slow way checks every pair. Now we fix that.") and say why this
+  scene matters. The roadmap scene instead explains why the topic matters and walks the flowchart of what is coming.
+- Last beat: a one-line recap of this scene and what comes next ("Next, we store numbers in a hash map to find 7 instantly.").
+- Show, then say: every important claim gets a step on screen. Walk examples value by value; never skip a state.
+- Use a flowchart ("flow") for algorithms, decisions, processes and the roadmap.
+
 Return JSON only: {{"scenes": [{{
   "title": "2 to 5 word title",
   "kicker": "short tag shown above the title, e.g. Example, Context, Dry run, Numerical, Step 2",
@@ -279,7 +296,7 @@ Return JSON only: {{"scenes": [{{
   "choices": ["4 short options", "plain text", "no letters", "in front"],
   "correct_index": 0
 }}]}}
-Beats: 4 to 8 per scene. The first beat introduces the picture, later beats walk through it. Total steps per scene: up to 14.
+Beats: 7 to 12 per scene, one sentence each. Total steps per scene: up to 16. Aim for 45 to 90 seconds of narration.
 
 VISUALS (pick the one that teaches best; a real diagram beats bullets):
 - {{"kind":"array","items":["2","7","11","15"]}}  ALWAYS use this for arrays, strings (one char per cell) and lists of numbers: cells with indices (two pointers, sliding window, binary search, prefix sums, sorting walkthroughs). Max 10 items.
@@ -291,7 +308,7 @@ VISUALS (pick the one that teaches best; a real diagram beats bullets):
 - {{"kind":"network","items":[{{"id":"A","text":"A"}}],"edges":[["A","B"]],"arrows":false}}  graphs (max 8 nodes)
 - {{"kind":"grid","rows":[["1","1"],["1",""]],"row_labels":["0","1"],"col_labels":["0","1"]}}  matrices, DP tables, grids, boards (max 8x10, cells max 5 chars; use "" for empty)
 - {{"kind":"icons","items":[{{"id":"u","icon":"person","text":"Client"}},{{"id":"s","icon":"server","text":"Server"}}],"edges":[["u","s"]]}}
-    real-world systems and actors, max 6. icon names: person, people, student, teacher, doctor, server, database, cloud, laptop, computer,
+    real-world systems, people and stories, max 8. icon names: person, people, student, teacher, doctor, server, database, cloud, laptop, computer,
     phone, browser, globe, lock, key, shield, file, folder, mail, message, bell, clock, calendar, cart, card, bank, money, chart, cpu, memory,
     disk, wifi, router, satellite, car, bus, train, plane, rocket, ship, home, building, factory, hospital, school, sun, moon, rain, water,
     fire, wind, leaf, tree, sprout, mountain, heart, brain, dna, atom, flask, microscope, pill, virus, book, idea, gear, code, terminal, bug,
@@ -299,6 +316,9 @@ VISUALS (pick the one that teaches best; a real diagram beats bullets):
     hourglass, check, cross, warning, question, eye, hand, trophy, target, puzzle, layers, network, link, api, queue, list, table, wallet,
     gift, tag, star, planet, printer, keyboard, plug, download, upload, refresh, filter, sort, shuffle, box, dollar, percent, calculator,
     ruler, image, flag, crown, dog, cat, fish, bird, coffee, apple, pizza
+- {{"kind":"flow","items":[{{"id":"s","text":"Start","shape":"start"}},{{"id":"q","text":"need in map?","shape":"decision"}},{{"id":"r","text":"Return","shape":"end"}},{{"id":"a","text":"Store x"}}],"edges":[["s","q"],["q","r","yes"],["q","a","no"],["a","q"]]}}
+    flowcharts and roadmaps: shapes start | end | step | decision | io; edges [from, to, optional "yes"/"no" label];
+    max 9 nodes, 24 chars each. Without edges, items form a chain (good for a roadmap of the lesson's parts).
 - {{"kind":"cycle","items":["Stage 1","Stage 2","Stage 3"]}}  3 to 6 stages that loop
 - {{"kind":"plot","x":[-3,3],"functions":[{{"expr":"x^2","label":"y = x^2"}}],"x_label":"x","y_label":"y"}}  (expr: x, numbers, + - * / ^ ( ), sin cos tan exp log sqrt abs pi; max 3)
 - {{"kind":"bars","items":[{{"label":"A","value":5}}]}}  values, comparisons, sorting by height (max 8)
@@ -315,12 +335,14 @@ SIDE PANEL (optional, shown on the right of the visual; great for coding scenes)
 STEPS (target = item index from 0, or the item's id/text; indexes shift after add/remove):
 - {{"op":"highlight","target":1}} (or "targets":[...]) colour items, others go back to normal ("color": good|bad|accent)
 - {{"op":"mark","targets":[0,1],"color":"good"}}   array/grid: colour that stays (done / visited / answer)
-- {{"op":"trace","targets":[0,1,2]}}               walk along items one by one (traversal, search, flow)
+- {{"op":"trace","targets":[0,1,2]}}               walk along items one by one (traversal, search, a path through a flowchart)
 - {{"op":"pointer","name":"i","target":2}}          array: named pointer under a cell; same name again moves it (i, j, left, right, mid, slow, fast)
 - {{"op":"window","from":1,"to":3}}                 array: sliding window box; again to move it
 - {{"op":"label","target":0,"text":"head"}}         1 to 3 words next to an item (max 4 labels per scene)
 - {{"op":"change","target":2,"text":"25"}}          change an item's value (bars: "value": 25)
 - {{"op":"add","text":"15","at":1}} / {{"op":"remove","target":1}} / {{"op":"swap","targets":[0,1]}}   row, stack, array, bars ("parent":"id" to add in a tree)
+    "at" is the index the new item will have afterwards: inserting 20 between 10 and 30 in [10, 30] is "at": 1.
+    Double-check that the picture after each step matches what the narration says.
 - {{"op":"push","text":"30"}} / {{"op":"pop"}}         stack visual (top), or row as a queue; also {{"op":"enqueue","text":"5"}} / {{"op":"dequeue"}}
 - {{"op":"connect","from":"A","to":"B"}}            network or tree
 - {{"op":"set","cell":[1,2],"text":"3"}} / {{"op":"arrow","from":[0,1],"to":[1,1]}}   grid: fill a cell / show a dependency
@@ -337,7 +359,7 @@ Notes and labels state the idea or the value ("sum = 16, new best"), never descr
 
 def budget_text(n: int) -> str:
     if n > 0:
-        return f"- Plan EXACTLY {n} scenes in total."
+        return f"- Plan EXACTLY {n} scenes in total (the roadmap counts as one)."
     return ("- Choose the number of scenes yourself: one concept 5 to 7, a coding problem 6 to 8, a syllabus about 3 per topic "
             "(up to 45 in total). Depth matters more than brevity.")
 
@@ -375,7 +397,7 @@ class Lesson(Scene):
 # ----------------------------------------------------------------------------- render
 HERE = Path(__file__).resolve().parent
 ENGINE = (HERE / "scene_engine.py").read_text(encoding="utf-8")
-KINDS = {"row", "stack", "tree", "cycle", "network", "plot", "bars", "equation", "compare", "bullets", "array", "grid", "icons"}
+KINDS = {"row", "stack", "tree", "cycle", "network", "plot", "bars", "equation", "compare", "bullets", "array", "grid", "icons", "flow"}
 
 
 def render(code: str, out_path: Path, cls: str = "Lesson") -> tuple[bool, str]:
@@ -418,16 +440,21 @@ def audio_seconds(path: Path) -> float | None:
         return None
 
 
+MURF_RATE = int(os.getenv("MURF_RATE", "-14"))   # a little slower than default: lessons are for learning
+BEAT_GAP = 0.6                                    # seconds of silence between narration sentences
+
+
 def murf_file(text: str, lang: str = "en-IN") -> tuple[Path, str]:
-    """Synthesize with Murf (cached on disk by voice + text). Returns (path, public url)."""
+    """Synthesize with Murf (cached on disk by voice + rate + text). Returns (path, public url)."""
     text = text.strip()[:2500]
     voice = LANGS.get(lang, LANGS["en-IN"])[2]
-    name = hashlib.sha1(f"{voice}|{text}".encode()).hexdigest()[:16] + ".mp3"
+    name = hashlib.sha1(f"{voice}|{MURF_RATE}|{text}".encode()).hexdigest()[:16] + ".mp3"
     out = MEDIA / "tts" / name
     if not out.exists():
         r = requests.post("https://api.murf.ai/v1/speech/stream",
                           headers={"api-key": MURF_KEY, "Content-Type": "application/json"},
-                          json={"text": text, "voiceId": voice, "model": MURF_MODEL, "format": "MP3"}, timeout=90)
+                          json={"text": text, "voiceId": voice, "model": MURF_MODEL, "format": "MP3", "rate": MURF_RATE},
+                          timeout=90)
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
         if "audio" not in r.headers.get("content-type", "") or not r.content:
@@ -437,17 +464,38 @@ def murf_file(text: str, lang: str = "en-IN") -> tuple[Path, str]:
     return out, f"/media/tts/{name}"
 
 
-def narration_seconds(text: str) -> tuple[float, str | None]:
-    """Real length of the spoken narration when Murf is on (the player plays this exact file), else an estimate."""
-    if MURF_KEY and text.strip():
+def narration_audio(says: list[str]) -> tuple[float, list[float], str | None]:
+    """Voice each sentence separately and join them with short pauses, so the pace is calm and every animation step
+    can start exactly when its sentence starts. Returns (total seconds, start time of each sentence, audio url)."""
+    if MURF_KEY and says:
         try:
-            path, url = murf_file(text)
-            sec = audio_seconds(path)
-            if sec:
-                return sec, url
+            paths = [murf_file(t)[0] for t in says]
+            lens = [audio_seconds(p_) or 0 for p_ in paths]
+            if all(lens):
+                name = hashlib.sha1(("|".join(says) + f"|{MURF_RATE}").encode()).hexdigest()[:16] + "-n.mp3"
+                out = MEDIA / "tts" / name
+                if not out.exists():
+                    inputs, parts = [], []
+                    for i, p_ in enumerate(paths):
+                        inputs += ["-i", str(p_)]
+                        parts.append(f"[{i}:a]aresample=24000,apad=pad_dur={BEAT_GAP}[a{i}]")
+                    cat = "".join(f"[a{i}]" for i in range(len(paths)))
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex",
+                                    ";".join(parts) + f";{cat}concat=n={len(paths)}:v=0:a=1[out]", "-map", "[out]",
+                                    "-c:a", "libmp3lame", "-b:a", "96k", str(out)], check=True, timeout=120)
+                starts, t = [], 0.0
+                for L in lens:
+                    starts.append(round(t, 2))
+                    t += L + BEAT_GAP
+                return audio_seconds(out) or t, starts, f"/media/tts/{name}"
         except Exception as e:
-            print(f"murf timing failed: {e}", flush=True)
-    return estimate_seconds(text), None
+            print(f"murf narration failed: {e}", flush=True)
+    # browser voice fallback: estimate at a calm pace
+    starts, t = [], 0.0
+    for say in says:
+        starts.append(round(t, 2))
+        t += len(say.split()) / 2.3 + BEAT_GAP
+    return max(6.0, t), starts, None
 
 
 def _short(v, n=40):
@@ -463,6 +511,14 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
             "comparison": "compare", "text": "bullets"}.get(kind, kind)
     if kind not in KINDS:
         kind = "bullets"
+    # a long chain of boxes (roadmaps, processes) reads better as a flowchart that snakes onto two rows
+    if kind == "row" and v.get("arrows", True) and str(v.get("style", "boxes")).lower() == "boxes" and len(v.get("items") or []) >= 3 \
+            and not v.get("terminal"):
+        texts = [str(x.get("text") if isinstance(x, dict) else x) for x in (v.get("items") or [])]
+        if any(len(t) > 10 for t in texts):
+            v = {"kind": "flow", "items": [{"id": f"n{i}", "text": t, "shape": "start" if i == 0 else "end" if i == len(texts) - 1 else "step"}
+                                           for i, t in enumerate(texts)]}
+            kind = "flow"
     # a row of plain values is an array: give it indices so pointers and windows work
     if kind == "row" and str(v.get("style", "boxes")).lower() in ("boxes", "cells") and not v.get("terminal"):
         vals = [str(x.get("text") if isinstance(x, dict) else x).strip() for x in (v.get("items") or [])]
@@ -483,9 +539,21 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
         out["col_labels"] = [_short(x, 6) for x in (v.get("col_labels") or [])][:10]
         if not rows and "size" not in out:
             out["size"] = [3, 3]
+    elif kind == "flow":
+        items = []
+        for i, x in enumerate((v.get("items") or [])[:10]):
+            if isinstance(x, dict):
+                sh = str(x.get("shape") or "step").lower()
+                items.append({"id": _short(x.get("id") or x.get("text") or f"n{i}", 24), "text": _short(x.get("text") or x.get("id"), 26),
+                              "shape": sh if sh in ("start", "end", "step", "decision", "io") else "step"})
+            elif x:
+                items.append({"id": _short(x, 24), "text": _short(x, 26), "shape": "step"})
+        out["items"] = items or [{"id": "a", "text": title[:24], "shape": "step"}]
+        out["edges"] = [[_short(e[0], 24), _short(e[1], 24)] + ([_short(e[2], 8)] if len(e) > 2 and e[2] else [])
+                        for e in (v.get("edges") or []) if isinstance(e, (list, tuple)) and len(e) >= 2][:16]
     elif kind == "icons":
         items = []
-        for x in (v.get("items") or [])[:6]:
+        for x in (v.get("items") or [])[:8]:
             if isinstance(x, dict):
                 items.append({"id": _short(x.get("id") or x.get("text"), 20), "icon": _short(x.get("icon"), 20),
                               "text": _short(x.get("text") or x.get("id"), 16)})
@@ -589,7 +657,7 @@ def beats_of(d: dict) -> list[dict]:
     beats = [b for b in (d.get("beats") or []) if isinstance(b, dict) and str(b.get("say") or "").strip()]
     if beats:
         return [{"say": str(b["say"]).strip(), "do": [x for x in (b.get("do") or []) if isinstance(x, dict) and x.get("op")]}
-                for b in beats[:10]]
+                for b in beats[:14]]
     # older shape: narration + steps, spread the steps over the sentences
     sents = [x for x in re.split(r"(?<=[.!?])\s+", str(d.get("narration") or d.get("title") or "")) if x.strip()] or ["."]
     steps = [x for x in (d.get("steps") or []) if isinstance(x, dict) and x.get("op")]
@@ -599,17 +667,15 @@ def beats_of(d: dict) -> list[dict]:
     return out
 
 
-def timed_steps(beats: list[dict], seconds: float) -> list[dict]:
-    """Each step starts while its sentence is being spoken (word share of the real audio length)."""
-    words = [max(1, len(b["say"].split())) for b in beats]
-    total = sum(words)
-    steps, acc = [], 0
-    for b, w in zip(beats, words):
-        start, end = seconds * acc / total, seconds * (acc + w) / total
+def timed_steps(beats: list[dict], starts: list[float], seconds: float) -> list[dict]:
+    """Each step starts while its own sentence is being spoken."""
+    steps = []
+    for i, b in enumerate(beats):
+        start = starts[i] if i < len(starts) else seconds
+        end = starts[i + 1] if i + 1 < len(starts) else seconds
         for k, st in enumerate(b["do"][:4]):
-            steps.append({**st, "at": round(min(end - 0.3, start + 0.25 + k * 1.1), 2)})
-        acc += w
-    return steps[:16]
+            steps.append({**st, "at": round(min(max(start, end - 0.4), start + 0.3 + k * 1.2), 2)})
+    return steps[:18]
 
 
 def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
@@ -617,13 +683,13 @@ def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
     title = _short(d.get("title"), 48) or f"Part {slot + 1}"
     beats = beats_of(d)
     narration = " ".join(b["say"] for b in beats)
-    seconds, audio_url = narration_seconds(narration)
+    seconds, starts, audio_url = narration_audio([b["say"] for b in beats])
     choices = [str(c) for c in (d.get("choices") or [])][:4]
     if len(choices) < 2:
         choices = ["I understand this part", "I need to see it again"]
     ci = d.get("correct_index", 0)
     spec = normalize_spec(d, title, narration)
-    spec["steps"] = timed_steps(beats, seconds)
+    spec["steps"] = timed_steps(beats, starts, seconds)
     spec["duration"] = round(seconds + 0.9, 2)
     info = {
         "title": title, "narration": narration, "audio_url": audio_url,
@@ -670,7 +736,7 @@ def write_chunk(job_id: str, key: str | None, plan: dict, chunk: list[tuple[int,
     got = []
     for attempt in range(4):
         try:
-            got = [x for x in ask_json(prompt, key, max_tokens=2200 * len(chunk) + 1200,
+            got = [x for x in ask_json(prompt, key, max_tokens=3200 * len(chunk) + 1500,
                                        temperature=0.6 + 0.1 * attempt).get("scenes", []) if isinstance(x, dict)]
         except BadKey:
             key = None  # a broken visitor key should not sink a long lesson; go keyless
@@ -682,7 +748,19 @@ def write_chunk(job_id: str, key: str | None, plan: dict, chunk: list[tuple[int,
         if got:
             break
     for k, (slot, plan_scene) in enumerate(chunk):
-        d = got[k] if k < len(got) else {"title": plan_scene.get("title"), "narration": plan_scene.get("goal"),
+        thin = k >= len(got) or len([b for b in (got[k].get("beats") or []) if isinstance(b, dict) and b.get("say")]) < 4
+        if thin and len(chunk) > 1:  # cut off by the output limit: write this one scene on its own
+            one = SCENES.format(topic=plan.get("topic", ""), audience=plan.get("audience", "curious student"), outline=outline,
+                                count=1, chapter=plan_scene.get("chapter", ""),
+                                todo=f"1. [{plan_scene.get('role', 'explain')}] {plan_scene.get('title', '')}: {plan_scene.get('goal', '')}")
+            try:
+                again = [x for x in ask_json(one, key, max_tokens=4500).get("scenes", []) if isinstance(x, dict)]
+                if again:
+                    got = got + [{}] * (k + 1 - len(got)) if k >= len(got) else got
+                    got[k] = again[0]
+            except Exception as e:
+                print(f"single scene retry failed: {e}", flush=True)
+        d = got[k] if k < len(got) and got[k] else {"title": plan_scene.get("title"), "narration": plan_scene.get("goal"),
                                          "visual": {"kind": "bullets", "points": []}}
         d.setdefault("title", plan_scene.get("title"))
         if not d.get("kicker"):
@@ -715,6 +793,8 @@ def run_job(job_id: str, req: str, key: str | None, want: int):
                 if isinstance(x, dict) and x.get("title"):
                     flat.append({**x, "chapter": _short(c.get("title"), 40)})
         flat = flat[: (want or MAX_SCENES)]
+        if flat and str(flat[0].get("role", "")).lower() != "roadmap" and len(flat) > 2:
+            flat[0]["goal"] = "Start with why this matters and a flowchart roadmap of the lesson, then: " + str(flat[0].get("goal", ""))
         if not flat:
             raise RuntimeError("Could not plan a lesson for that request. Try rephrasing it.")
         scenes = [{"scene_number": i + 1, "title": _short(x.get("title"), 48), "chapter": x["chapter"], "role": x.get("role", ""),
@@ -723,10 +803,10 @@ def run_job(job_id: str, req: str, key: str | None, want: int):
                   for i, x in enumerate(flat)]
         update(job_id, topic=plan.get("topic", req[:80]), audience=plan.get("audience", ""), kind=plan.get("kind", ""),
                scenes=scenes, total=len(scenes), stage=f"Writing {len(scenes)} scenes", progress=0.15)
-        # chunks never cross chapters and hold at most 3 scenes, so the first videos start rendering quickly
+        # chunks never cross chapters and hold at most 2 long scenes, so replies stay within the model's output limit
         chunks, cur = [], []
         for i, x in enumerate(flat):
-            if cur and (len(cur) >= 3 or cur[-1][1]["chapter"] != x["chapter"]):
+            if cur and (len(cur) >= 2 or cur[-1][1]["chapter"] != x["chapter"]):
                 chunks.append(cur)
                 cur = []
             cur.append((i, x))

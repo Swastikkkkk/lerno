@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { createBrowserRouter, createRoutesFromElements, Route, RouterProvider } from "react-router-dom";
 import "./App.css";
 import PlaceholdersAndVanishInputDemo from "./components/PlaceholdersAndVanishInputDemo.tsx";
-import LearningPage from "./components/LearningPage.tsx";
+import LearningPage, { SharedLessonRoute } from "./components/LearningPage.tsx";
 import LandingPage from "./components/LandingPage.tsx";
 import AuthPage from "./components/AuthPage.tsx";
 import { AppShell } from "./components/Sidebar.tsx";
@@ -17,6 +17,7 @@ const router = createBrowserRouter(
       <Route path="signup" element={<AuthPage mode="signup" />} />
       <Route path="chat" element={<AppShell><PlaceholdersAndVanishInputDemo /></AppShell>} />
       <Route path="learning" element={<AppShell><LearningPage /></AppShell>} />
+      <Route path="s/:id" element={<AppShell><SharedLessonRoute /></AppShell>} />
     </Route>
   )
 );

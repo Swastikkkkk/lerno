@@ -28,6 +28,7 @@ export type Scene = {
   title: string;
   narration: string;
   video_url: string | null;
+  audio_url?: string | null;
   chapter?: string;
   role?: string;
   status?: "writing" | "rendering" | "ready" | "failed";
@@ -136,13 +137,16 @@ function browserVoice(text: string, lang: string) {
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = lang;
-  u.rate = 1;
+  u.rate = 0.88; // calm pace for learning
   window.speechSynthesis.speak(u);
 }
 
-export async function speak(text: string, signal: { cancelled: boolean }, lang = "en-IN"): Promise<HTMLAudioElement | null> {
+export async function speak(text: string, signal: { cancelled: boolean }, lang = "en-IN", preset?: string | null): Promise<HTMLAudioElement | null> {
   try {
-    const { data } = await api.post<{ audio_url: string }>("/tts", { text, lang }, { timeout: 45000 });
+    // the scene's own narration (the exact audio its animation was timed to) when the language matches
+    const data = preset && lang === "en-IN"
+      ? { audio_url: preset }
+      : (await api.post<{ audio_url: string }>("/tts", { text, lang }, { timeout: 45000 })).data;
     if (signal.cancelled) return null;
     const audio = new Audio(data.audio_url.startsWith("/") ? `${API_URL}${data.audio_url}` : data.audio_url);
     // the file couldn't load: read it with the browser voice instead of staying silent

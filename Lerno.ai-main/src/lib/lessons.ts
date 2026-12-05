@@ -80,3 +80,16 @@ export async function persistVideos(id: string, userId: string, scenes: Scene[])
   await updateLesson(id, { scenes: out });
   return out;
 }
+
+/** Turn a lesson's public link on or off (owner only, enforced by row level security). */
+export async function setShared(id: string, shared: boolean) {
+  const { error } = await supabase.from("lerno_lessons").update({ shared }).eq("id", id);
+  if (error) throw error;
+}
+
+/** A shared lesson for anyone with the link: title and scenes only, never the owner's notes. */
+export async function getSharedLesson(id: string): Promise<Pick<Lesson, "id" | "title" | "prompt" | "scenes" | "lang" | "created_at"> | null> {
+  const { data, error } = await supabase.rpc("lerno_shared_lesson", { lesson_id: id });
+  if (error) throw error;
+  return (Array.isArray(data) ? data[0] : data) ?? null;
+}

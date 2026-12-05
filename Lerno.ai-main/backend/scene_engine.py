@@ -1537,7 +1537,7 @@ class Icons(Nodes):
     """Entities drawn as icons with a caption (person, server, database, phone...), linked by arrows."""
 
     def __init__(self, sc, spec):
-        items = [x if isinstance(x, dict) else {"text": x} for x in (spec.get("items") or [])][:6]
+        items = [x if isinstance(x, dict) else {"text": x} for x in (spec.get("items") or [])][:8]
         kind = "row" if len(items) <= 4 and not spec.get("edges") else "network"
         edges = spec.get("edges") or []
         spec = dict(spec, kind=kind, style="boxes", items=items, edges=edges,
@@ -1557,7 +1557,9 @@ class Icons(Nodes):
         cap = txt(text, 28, FG, weight=MEDIUM, n=16)
         fit(cap, w=2.6, h=0.42)
         cap.next_to(ic, DOWN, buff=0.2)
-        g = VGroup(ic, cap)
+        back = BackgroundRectangle(cap, color=BG, fill_opacity=1, buff=0.08)
+        g = VGroup(back, ic, cap)
+        g.set_z_index(3)
         g.shape, g.label_t, g.icon = ic, cap, ic
         return g, max(1.8, cap.width + 0.3), g.height
 
@@ -1566,16 +1568,47 @@ class Icons(Nodes):
 
     def room(self):
         lab = 2 * (LABEL_H + 0.3)
-        return (0.6, lab) if self.kind == "row" else (2.4, lab)
+        return (0.6, lab) if self.kind == "row" else (0.8, lab)
 
     def kmax(self):
-        return 1.25
+        return 1.9
 
     def layout(self):
         pos = super().layout()
         if self.kind == "row":  # icons need breathing room between them
             for i, nd in enumerate(self.nodes):
                 pos[nd["id"]] = pos[nd["id"]] + np.array([i * 1.1, 0, 0])
+            return pos
+        n = len(self.nodes)
+        if n >= 4:
+            # a hub linked to most others goes in the middle, so its arrows fan out instead of crossing other nodes
+            deg = {nd["id"]: 0 for nd in self.nodes}
+            for e in self.extra_edges:
+                a, b = self.find(e[0]), self.find(e[1])
+                if a in deg and b in deg and a != b:
+                    deg[a] += 1
+                    deg[b] += 1
+            hub = max(deg, key=deg.get)
+            if deg[hub] >= max(3, n - 2):
+                ring = [nd for nd in self.nodes if nd["id"] != hub]
+                for e in self.extra_edges:  # nodes linked to each other sit side by side, so their arrow is short
+                    x, y = self.find(e[0]), self.find(e[1])
+                    if hub in (x, y) or x == y:
+                        continue
+                    ids = [nd["id"] for nd in ring]
+                    if x in ids and y in ids:
+                        moving = ring.pop(ids.index(y))
+                        ring.insert([nd["id"] for nd in ring].index(x) + 1, moving)
+                m = len(ring)
+                mw = max(nd["w"] for nd in self.nodes)
+                mh = max(nd["h"] for nd in self.nodes)
+                # a wide, flat ring: the frame is 16:9, so spend the width, not the height
+                rx = max(mw * 1.9 + 0.8, (mw + 1.2) / (2 * math.sin(math.pi / m)) * 1.25)
+                ry = mh * 0.95 + 0.25
+                pos = {hub: np.zeros(3)}
+                for i, nd in enumerate(ring):
+                    a = math.pi / 2 - 2 * math.pi * (i + 0.5) / m
+                    pos[nd["id"]] = np.array([rx * math.cos(a), ry * math.sin(a), 0])
         return pos
 
     def boundary(self, m, d):
@@ -1617,6 +1650,191 @@ class Icons(Nodes):
             out.append(FadeOut(lab))
         self.sc.play(*out, self.set_color(b, color), run_time=0.35)
         self.sc.play(self.set_color(b, None), run_time=0.25)
+
+
+# ----------------------------------------------------------------------------- flowchart
+class Flow(Visual):
+    """Flowchart: start/end pills, step boxes, decision diamonds, labelled arrows. Laid out left to right by depth."""
+
+    def __init__(self, sc, spec):
+        super().__init__(sc, spec)
+        self.items = []
+        for i, it in enumerate((spec.get("items") or [])[:10]):
+            if isinstance(it, dict):
+                self.items.append({"id": clean(it.get("id") or it.get("text") or f"n{i}", 24),
+                                   "text": clean(it.get("text") or it.get("id"), 26),
+                                   "shape": str(it.get("shape") or "step").lower()})
+            elif it:
+                self.items.append({"id": clean(it, 24), "text": clean(it, 26), "shape": "step"})
+        ids = [n["id"] for n in self.items]
+        self.edges = []
+        for e in (spec.get("edges") or [])[:16]:
+            if isinstance(e, (list, tuple)) and len(e) >= 2 and clean(e[0], 24) in ids and clean(e[1], 24) in ids:
+                self.edges.append((clean(e[0], 24), clean(e[1], 24), clean(e[2], 8) if len(e) > 2 else ""))
+        if not self.edges and len(ids) > 1:  # a plain list of steps reads top to bottom as a chain
+            self.edges = [(ids[i], ids[i + 1], "") for i in range(len(ids) - 1)]
+        self.mobs, self.hl, self.marks, self.edge_mobs = {}, set(), {}, []
+
+    def find(self, t):
+        ids = [n["id"] for n in self.items]
+        if isinstance(t, int) and 0 <= t < len(ids):
+            return ids[t]
+        t = clean(t, 24)
+        if t in ids:
+            return t
+        for n in self.items:
+            if n["text"].lower() == str(t).lower():
+                return n["id"]
+        i = as_int(t)
+        return ids[i] if i is not None and 0 <= i < len(ids) else None
+
+    def levels(self):
+        ids = [n["id"] for n in self.items]
+        level = {i: 0 for i in ids}
+        order = {i: k for k, i in enumerate(ids)}
+        for _ in range(len(ids)):  # longest path over forward edges (by list order) only; back edges are loops
+            for a, b, _l in self.edges:
+                if order[b] > order[a] and level[b] < level[a] + 1:
+                    level[b] = level[a] + 1
+        return level
+
+    def shape_mob(self, n):
+        t = txt(n["text"], 26, FG, weight=MEDIUM, n=26)
+        fit(t, w=2.6, h=0.42)
+        w, h = max(1.5, t.width + 0.55), 0.82
+        if n["shape"] == "decision":
+            w, h = max(2.0, t.width + 1.2), 1.15
+            box = Polygon([0, h / 2, 0], [w / 2, 0, 0], [0, -h / 2, 0], [-w / 2, 0, 0], color=HOT, stroke_width=3)
+        elif n["shape"] in ("start", "end"):
+            box = RoundedRectangle(width=w, height=h, corner_radius=h / 2, color=ACC, stroke_width=3)
+        elif n["shape"] == "io":
+            box = Polygon([-w / 2 + 0.2, h / 2, 0], [w / 2 + 0.2, h / 2, 0], [w / 2 - 0.2, -h / 2, 0], [-w / 2 - 0.2, -h / 2, 0],
+                          color=LINE, stroke_width=3)
+        else:
+            box = RoundedRectangle(width=w, height=h, corner_radius=0.14, color=LINE, stroke_width=3)
+        box.set_fill(BG, 1)
+        g = VGroup(box, t.move_to(box))
+        g.set_z_index(3)
+        g.box, g.base = box, box.get_stroke_color()
+        return g
+
+    def build(self):
+        level = self.levels()
+        cols = {}
+        for n in self.items:
+            cols.setdefault(level[n["id"]], []).append(n)
+        mobs = {n["id"]: self.shape_mob(n) for n in self.items}
+        gap_x, gap_y, row_gap = 0.9, 0.45, 1.0
+        keys = sorted(cols)
+        per_row = len(keys) if len(keys) <= 4 else (len(keys) + 1) // 2   # long flows snake onto two rows
+        rows = [keys[i:i + per_row] for i in range(0, len(keys), per_row)]
+        colw = {c: max(mobs[n["id"]].width for n in cols[c]) for c in keys}
+        colh = {c: sum(mobs[n["id"]].height for n in cols[c]) + gap_y * (len(cols[c]) - 1) for c in keys}
+        slot = max(colw.values())
+        y_top = 0
+        for r, row in enumerate(rows):
+            rh = max(colh[c] for c in row)
+            for k, c in enumerate(row):
+                # odd rows run right to left from the last column, so the drop between rows is short and straight
+                x = (k if r % 2 == 0 else per_row - 1 - k) * (slot + gap_x)
+                y = y_top - (rh - colh[c]) / 2
+                for n in cols[c]:
+                    h = mobs[n["id"]].height
+                    mobs[n["id"]].move_to(np.array([x, y - h / 2, 0]))
+                    y -= h + gap_y
+            y_top -= rh + row_gap
+        group = VGroup(*mobs.values())
+        zone_h = ZONE_TOP - ZONE_BOT - 0.5
+        k = min(1.35, (MAXW - 0.3) / max(group.width, 1e-3), zone_h / max(group.height, 1e-3))
+        group.scale(k).move_to(zc())
+        self.mobs = mobs
+        order = {n["id"]: i for i, n in enumerate(self.items)}
+
+        def side(m, d):
+            if abs(d[0]) >= abs(d[1]):
+                return m.get_right() if d[0] > 0 else m.get_left()
+            return m.get_top() if d[1] > 0 else m.get_bottom()
+
+        for a, b, lab in self.edges:
+            ma, mb = mobs[a], mobs[b]
+            d = mb.get_center() - ma.get_center()
+            forward = order[b] > order[a]
+            if forward:
+                ar = Arrow(side(ma, d), side(mb, -d), buff=0.06, color=DIM, stroke_width=3, tip_length=0.16,
+                           max_tip_length_to_length_ratio=0.3)
+            elif abs(d[1]) > 0.3:  # loop back to an upper row: go round the outside on the left
+                s0, e0 = ma.get_left() + LEFT * 0.06, mb.get_left() + LEFT * 0.06
+                ar = CurvedArrow(s0, e0, angle=-TAU / 3 if d[1] > 0 else TAU / 3, color=DIM, stroke_width=3, tip_length=0.16)
+            else:  # loop back along the same row: curve underneath
+                ar = CurvedArrow(ma.get_bottom() + DOWN * 0.05, mb.get_bottom() + DOWN * 0.05, angle=-TAU / 5,
+                                 color=DIM, stroke_width=3, tip_length=0.16)
+            parts = [ar]
+            if lab:
+                l = txt(lab, 22, HOT if lab.lower() in ("no", "false") else GOOD, weight=SEMIBOLD, n=8)
+                mid = ar.point_from_proportion(0.45)
+                dd = unit(ar.get_end() - ar.get_start())
+                normal = np.array([-dd[1], dd[0], 0])
+                if normal[1] < 0 or (abs(normal[1]) < 1e-3 and normal[0] < 0):
+                    normal = -normal
+                l.move_to(mid + normal * 0.28)
+                parts.append(l)
+            self.edge_mobs.append(VGroup(*parts))
+        self.group = VGroup(group, *self.edge_mobs)
+        anims = []
+        for n in self.items:  # appear in reading order, arrows right after their source
+            anims.append(FadeIn(mobs[n["id"]], scale=0.92))
+            for (a, b, _l), em in zip(self.edges, self.edge_mobs):
+                if a == n["id"] and order[b] > order[a]:
+                    anims.append(Create(em))
+        anims += [Create(em) for (a, b, _l), em in zip(self.edges, self.edge_mobs) if order[b] <= order[a]]
+        return [LaggedStart(*anims, lag_ratio=0.35, run_time=max(1.4, 0.35 * len(anims)))]
+
+    def obstacles(self):
+        return [self.group]
+
+    def paint(self, nid, color):
+        m = self.mobs[nid]
+        if color is None:
+            color = self.marks.get(nid)
+        if color is None:
+            return m.box.animate.set_stroke(m.base, width=3).set_fill(BG, 1)
+        return m.box.animate.set_stroke(color, width=5).set_fill(color, 0.2)
+
+    def op_highlight(self, st):
+        ids = [self.find(t) for t in (st.get("targets") or [st.get("target")])]
+        ids = [i for i in ids if i]
+        color = COLORS.get(str(st.get("color", "")).lower(), HOT)
+        anims = [self.paint(i, None) for i in self.hl - set(ids)] + [self.paint(i, color) for i in ids]
+        self.hl = set(ids)
+        if anims:
+            self.sc.play(*anims, run_time=0.6)
+
+    def op_trace(self, st):
+        ids = [i for i in (self.find(t) for t in (st.get("targets") or [])) if i][:10]
+        color = COLORS.get(str(st.get("color", "")).lower(), HOT)
+        prev = None
+        for i in ids:
+            anims = [self.paint(i, color)]
+            if prev:
+                anims.append(self.paint(prev, None))
+            self.sc.play(*anims, run_time=0.55)
+            self.sc.wait(0.25)
+            prev = i
+        self.hl = {prev} if prev else set()
+
+    def op_mark(self, st):
+        color = COLORS.get(str(st.get("color", "good")).lower(), GOOD)
+        anims = []
+        for t in (st.get("targets") or [st.get("target")]):
+            i = self.find(t)
+            if i:
+                self.marks[i] = color
+                anims.append(self.paint(i, color))
+        if anims:
+            self.sc.play(*anims, run_time=0.5)
+
+    def op_label(self, st):
+        self.sc.say(st.get("text"))
 
 
 # ----------------------------------------------------------------------------- side panel (code / hashmap / variables / stack)
@@ -1784,7 +2002,7 @@ PANEL_OPS = {"line", "put", "var", "set_var", "get", "del", "push", "pop"}
 
 
 KINDS = {"row": Nodes, "stack": Nodes, "cycle": Nodes, "tree": Nodes, "network": Nodes, "array": Array,
-         "grid": Grid, "icons": Icons, "plot": Plot, "bars": Bars, "equation": Reveal, "compare": Reveal, "bullets": Reveal}
+         "grid": Grid, "icons": Icons, "flow": Flow, "plot": Plot, "bars": Bars, "equation": Reveal, "compare": Reveal, "bullets": Reveal}
 
 
 # ----------------------------------------------------------------------------- the scene
@@ -1816,7 +2034,7 @@ class Lesson(Scene):
             t.shift(DOWN * 0.06)
 
         self.vis = KINDS[kind](self, v)
-        steps = [s for s in spec.get("steps", []) if isinstance(s, dict)][:16]
+        steps = [s for s in spec.get("steps", []) if isinstance(s, dict)][:18]
         if kind in ("bullets", "equation", "compare") and not any(s.get("op") == "next" for s in steps):
             steps = [{"op": "next"} for _ in range(10)] + steps
         if kind == "plot" and not any(s.get("op") == "draw" for s in steps):

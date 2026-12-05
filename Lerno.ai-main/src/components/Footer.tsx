@@ -187,7 +187,7 @@ const Footer: React.FC = () => (
 
     {/* Copyright */}
     <div className="border-t border-[#232323] mt-10 pt-6 text-center text-gray-500 text-xs">
-      &copy; {new Date().getFullYear()} ExplAInr. All rights reserved.
+      &copy; {new Date().getFullYear()} Xplainr. All rights reserved.
     </div>
   </footer>
 );
