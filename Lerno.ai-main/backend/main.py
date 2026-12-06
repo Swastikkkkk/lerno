@@ -880,11 +880,23 @@ def ai_image(prompt: str, seed: int = 7) -> tuple[str | None, str]:
     return None, ""
 
 
+def _gclient(space: str):
+    """gradio_client renamed hf_token to token; connect with whichever this version takes (anonymous if no token)."""
+    from gradio_client import Client
+    tok = os.getenv("HF_TOKEN") or None
+    if tok:
+        for kw in ("token", "hf_token"):
+            try:
+                return Client(space, verbose=False, **{kw: tok})
+            except TypeError:
+                continue
+    return Client(space, verbose=False)
+
+
 def flux_space_image(prompt: str, seed: int = 7) -> tuple[str | None, str]:
     """Second free lane: FLUX.1-schnell on its public Hugging Face Space (ZeroGPU quota), used when Pollinations is busy."""
     try:
-        from gradio_client import Client
-        c = Client("black-forest-labs/FLUX.1-schnell", hf_token=os.getenv("HF_TOKEN") or None, verbose=False)
+        c = _gclient("black-forest-labs/FLUX.1-schnell")
         res = c.predict(prompt[:400] + ", cinematic digital painting, dramatic lighting, rich detail", seed, False, 1280, 720, 4,
                         api_name="/infer")
         img = res[0] if isinstance(res, (list, tuple)) else res
@@ -947,8 +959,8 @@ def animate_still(image_path: str, prompt: str) -> str | None:
     if out.exists() and len(list(out.glob("*.jpg"))) > 20:
         return str(out)
     try:
-        from gradio_client import Client, handle_file
-        c = Client("Lightricks/ltx-video-distilled", hf_token=os.getenv("HF_TOKEN") or None, verbose=False)
+        from gradio_client import handle_file
+        c = _gclient("Lightricks/ltx-video-distilled")
         motion = (prompt[:300] + ". Slow cinematic camera push in, gentle natural motion, wind, flickering light, "
                   "characters breathe and move slightly, film look")
         res = c.predict(motion, "worst quality, blurry, distorted, jittery, text, watermark", handle_file(image_path), None,
