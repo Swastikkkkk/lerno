@@ -831,6 +831,7 @@ def wiki_image(query: str) -> tuple[str | None, str]:
     return None, ""
 
 
+_media_log: list[str] = []
 _ai_lock = threading.Lock()
 _ai_last = [0.0]
 POLL_TOKEN = os.getenv("POLLINATIONS_TOKEN", "")
@@ -864,6 +865,7 @@ def ai_image(prompt: str, seed: int = 7) -> tuple[str | None, str]:
             if path:
                 return path, "AI illustration"
         print("ai image http", getattr(r, "status_code", None), "attempt", attempt + 1, flush=True)
+        _media_log.append(f"ai {getattr(r, 'status_code', 'err')} {(getattr(r, 'text', '') or '')[:120]!r}")
         time.sleep(8 * (attempt + 1))
     return None, ""
 
@@ -884,6 +886,7 @@ def resolve_media(spec: dict) -> dict:
     if path:
         v["path"], v["credit"] = path, credit
         return spec
+    _media_log.append(f"photo fallback: {v.get('source')} q={v.get('query')!r} p={str(v.get('prompt'))[:60]!r}")
     text = " ".join(str(x) for x in (v.get("query"), v.get("prompt"), spec.get("title")))
     if any(w in text.lower() for w in ("taj", "fort", "pyramid", "eiffel", "temple", "stupa", "minar", "castle", "colosseum", "pagoda", "bridge")):
         spec["visual"] = {"kind": "picture", "subject": text[:60]}
@@ -910,6 +913,7 @@ def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
     spec["duration"] = round(seconds + 0.9, 2)
     info = {
         "title": title, "narration": narration, "audio_url": audio_url, "voice": voice or "nikhil",
+        "visual": (spec.get("visual") or {}).get("kind"), "asked": str((d.get("visual") or {}).get("kind", ""))[:20],
         "assessment": {"multiple_choice": {
             "question": d.get("question") or f"Did this explain {title.lower()}?",
             "choices": choices,
@@ -1088,6 +1092,21 @@ class TtsIn(BaseModel):
 class TranslateIn(BaseModel):
     texts: list[str]
     lang: str = "en-IN"
+
+
+@app.get("/debug/media")
+def debug_media(q: str = "Rama Ravana painting"):
+    """Status of the free image sources from this server (no secrets)."""
+    out = {"log": _media_log[-12:]}
+    p, c = wiki_image(q)
+    out["wiki"] = bool(p)
+    try:
+        r = requests.get("https://image.pollinations.ai/prompt/test%20red%20apple", params={"width": 256, "height": 256, "nologo": "true"},
+                         headers=UA, timeout=60)
+        out["pollinations"] = [r.status_code, r.headers.get("content-type"), r.text[:160] if not r.headers.get("content-type", "").startswith("image") else ""]
+    except Exception as e:
+        out["pollinations"] = str(e)[:160]
+    return out
 
 
 @app.get("/health")
