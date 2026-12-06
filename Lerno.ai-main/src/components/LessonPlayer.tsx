@@ -41,7 +41,15 @@ export default function LessonPlayer({ src, audio, captions, emptyText }: Props)
   const [dur, setDur] = useState(0);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
-  const [cc, setCc] = useState(true);
+  const [cc, setCcState] = useState(() => {
+    try { return localStorage.getItem("xplainr:cc") === "1"; } catch { return false; }
+  });
+  const setCc = (f: (c: boolean) => boolean) =>
+    setCcState((c) => {
+      const v = f(c);
+      try { localStorage.setItem("xplainr:cc", v ? "1" : "0"); } catch { /* private mode */ }
+      return v;
+    });
   const [speed, setSpeed] = useState(1);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [full, setFull] = useState(false);

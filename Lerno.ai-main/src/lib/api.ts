@@ -123,6 +123,23 @@ export const getVoice = () => {
     return "nikhil";
   }
 };
+export const VOICE_ASK_EVENT = "xplainr:ask-voice";
+export const VOICE_CLOSED_EVENT = "xplainr:voice-closed";
+export const voiceChosen = () => {
+  try { return !!localStorage.getItem("xplainr:voice"); } catch { return true; }
+};
+/** First lesson ever: open the narrator popup and wait until it is closed. */
+export const askVoice = () =>
+  new Promise<void>((resolve) => {
+    if (voiceChosen()) return resolve();
+    const done = () => {
+      window.removeEventListener(VOICE_CLOSED_EVENT, done);
+      if (!voiceChosen()) setVoice(getVoice());
+      resolve();
+    };
+    window.addEventListener(VOICE_CLOSED_EVENT, done);
+    window.dispatchEvent(new CustomEvent(VOICE_ASK_EVENT));
+  });
 export const setVoice = (id: string) => {
   try { localStorage.setItem("xplainr:voice", id); } catch { /* private mode */ }
   window.dispatchEvent(new CustomEvent(VOICE_EVENT, { detail: id }));

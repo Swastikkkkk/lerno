@@ -358,6 +358,7 @@ class Nodes(Visual):
         self.index_mobs = []
         self.hl = set()
         self.seq = 0
+        self.heap = "heap" in str(spec.get("type", "")).lower()
         for it in spec.get("items", []):
             self.add_node(it)
         if spec.get("terminal") and self.kind == "row" and self.style != "cells":
@@ -417,7 +418,8 @@ class Nodes(Visual):
             nid = self.new_id()
         mob, w, h = self.make_mob(text, plain)
         n = {"id": nid, "text": clean(text, 14), "mob": mob, "w": w, "h": h,
-             "parent": clean(parent, 20) or None, "plain": plain}
+             "parent": clean(parent, 20) or None, "plain": plain,
+             "side": (str(it.get("side", "")).lower()[:1] or None) if isinstance(it, dict) else None}
         if index is None:
             self.nodes.append(n)
         else:
@@ -527,11 +529,55 @@ class Nodes(Visual):
                     cursor[0] += 1.7
                 xs[i] = (x, depth)
 
+            if all(len(v) <= 2 for v in kids.values()) and len(self.nodes) > 1:
+                return self.binary_layout(kids, roots)
             for r in roots:
                 walk(r, 0)
             for i, (x, d) in xs.items():
                 pos[i] = np.array([x, -d * 1.5, 0])
         return pos
+
+    def binary_layout(self, kids, roots):
+        """Binary trees: every node sits in in-order position, so left and right children are where they belong."""
+        byid = {nd["id"]: nd for nd in self.nodes}
+
+        def num(t):
+            try:
+                return float(str(t).strip())
+            except Exception:
+                return None
+
+        def lr(i):
+            ch = kids[i]
+            if len(ch) == 2:
+                a, b = ch
+                if byid[a]["side"] == "r" or byid[b]["side"] == "l":
+                    a, b = b, a
+                return a, b
+            if len(ch) == 1:
+                c = ch[0]
+                sd = byid[c]["side"]
+                if sd not in ("l", "r"):
+                    pv, cv = num(byid[i]["text"]), num(byid[c]["text"])
+                    sd = "r" if (pv is not None and cv is not None and cv > pv and not self.heap) else "l"
+                return (c, None) if sd == "l" else (None, c)
+            return None, None
+
+        order, depth, seen = [], {}, set()
+
+        def walk(i, d):
+            if i is None or i in seen:
+                return
+            seen.add(i)
+            depth[i] = d
+            l, r = lr(i)
+            walk(l, d + 1)
+            order.append(i)
+            walk(r, d + 1)
+        for r in roots:
+            walk(r, 0)
+        gap = max(nd["w"] for nd in self.nodes) * 0.82 + 0.15
+        return {i: np.array([k * gap, -depth[i] * 1.45, 0]) for k, i in enumerate(order)}
 
     def fit_scale(self, pos):
         if not pos:
@@ -777,11 +823,11 @@ class Nodes(Visual):
         text = st.get("text")
         if not clean(text):
             return
-        if len([n for n in self.nodes if not n["plain"]]) >= 8:
+        if len([n for n in self.nodes if not n["plain"]]) >= (15 if self.kind == "tree" else 8):
             return self.sc.say(f"add {clean(text, 20)}")
         if self.kind == "tree":
             parent = self.find(st.get("parent", st.get("target")))
-            n = self.add_node({"text": text, "parent": parent})
+            n = self.add_node({"text": text, "parent": parent, "side": st.get("side")})
         elif self.kind == "network":
             n = self.add_node({"text": text})
             for e in (st.get("connect") or [])[:4]:
@@ -2042,11 +2088,1059 @@ class Panel:
             self.sc.play(self.bar.animate.move_to(new), run_time=0.3)
 
 
+# ----------------------------------------------------------------------------- circuits
+WIRE = "#D1D1D6"
+CL = 1.3   # length of a component along its wire
+
+
+def _leads(a, b):
+    return VGroup(Line(LEFT * CL / 2, RIGHT * a, color=WIRE, stroke_width=4),
+                  Line(RIGHT * b, RIGHT * CL / 2, color=WIRE, stroke_width=4))
+
+
+def part_symbol(kind):
+    """A schematic symbol drawn horizontally, centred on the origin, CL long including its leads."""
+    k = kind
+    sw = 4
+    g = VGroup()
+    body = None
+    if k in ("battery", "cell", "source", "dc"):
+        long_p = Line(UP * 0.42, DOWN * 0.42, color=FG, stroke_width=5).shift(RIGHT * 0.1)
+        short_p = Line(UP * 0.22, DOWN * 0.22, color=FG, stroke_width=11).shift(LEFT * 0.1)
+        plus = txt("+", 26, FG).next_to(long_p, UP, buff=0.04).shift(RIGHT * 0.2)
+        minus = txt("−", 26, FG).next_to(short_p, UP, buff=0.12).shift(LEFT * 0.2)
+        body = VGroup(long_p, short_p)
+        g.add(_leads(-0.1, 0.1), body, plus, minus)
+    elif k in ("ac", "generator"):
+        body = Circle(radius=0.36, color=FG, stroke_width=sw)
+        wave = FunctionGraph(lambda x: 0.12 * math.sin(x * math.pi / 0.22), x_range=[-0.22, 0.22], color=FG, stroke_width=3)
+        g.add(_leads(-0.36, 0.36), body, wave)
+    elif k in ("bulb", "lamp", "light"):
+        body = Circle(radius=0.38, color=FG, stroke_width=sw).set_fill(BG, 1)
+        fil = VMobject(color=FG, stroke_width=3)
+        pts = [LEFT * 0.38, LEFT * 0.16 + DOWN * 0.02]
+        for i in range(5):
+            x = -0.16 + i * 0.08
+            pts += [RIGHT * x + UP * (0.16 if i % 2 == 0 else 0.02)]
+        pts += [RIGHT * 0.16 + DOWN * 0.02, RIGHT * 0.38]
+        fil.set_points_smoothly(pts)
+        rays = VGroup(*[Line(ORIGIN, RIGHT * 0.2, color=HOT, stroke_width=4).shift(RIGHT * 0.52).rotate(a, about_point=ORIGIN)
+                        for a in np.linspace(0, TAU, 9)[:-1] + TAU / 16])
+        halo = Circle(radius=0.62, stroke_width=0).set_fill(HOT, 0.0)
+        rays.set_opacity(0)
+        g.add(halo, _leads(-0.38, 0.38), body, fil, rays)
+        g.halo, g.rays, g.filament = halo, rays, fil
+    elif k in ("switch", "key"):
+        a, b = Dot(LEFT * 0.34, radius=0.07, color=FG), Dot(RIGHT * 0.34, radius=0.07, color=FG)
+        lever = Line(LEFT * 0.34, LEFT * 0.34 + rotate_vector(RIGHT * 0.72, 32 * DEGREES), color=FG, stroke_width=sw)
+        body = VGroup(a, b, lever)
+        g.add(_leads(-0.34, 0.34), body)
+        g.lever = lever
+    elif k in ("ammeter", "voltmeter", "galvanometer", "motor", "meter"):
+        letter = {"ammeter": "A", "voltmeter": "V", "galvanometer": "G", "motor": "M"}.get(k, "A")
+        body = Circle(radius=0.34, color=FG, stroke_width=sw).set_fill(BG, 1)
+        g.add(_leads(-0.34, 0.34), body, txt(letter, 30, FG, weight=SEMIBOLD))
+    elif k in ("capacitor",):
+        body = VGroup(Line(UP * 0.36, DOWN * 0.36, color=FG, stroke_width=6).shift(LEFT * 0.09),
+                      Line(UP * 0.36, DOWN * 0.36, color=FG, stroke_width=6).shift(RIGHT * 0.09))
+        g.add(_leads(-0.09, 0.09), body)
+    elif k in ("diode", "led"):
+        tri = Polygon(LEFT * 0.22 + UP * 0.26, LEFT * 0.22 + DOWN * 0.26, RIGHT * 0.22, color=FG, stroke_width=sw).set_fill(BG, 1)
+        bar = Line(RIGHT * 0.22 + UP * 0.26, RIGHT * 0.22 + DOWN * 0.26, color=FG, stroke_width=sw)
+        body = VGroup(tri, bar)
+        g.add(_leads(-0.22, 0.22), body)
+        if k == "led":
+            arr = VGroup(*[Arrow(ORIGIN, UR * 0.32, buff=0, stroke_width=3, color=FG, max_tip_length_to_length_ratio=0.35)
+                           .shift(UP * 0.28 + RIGHT * (0.0 + 0.16 * i)) for i in range(2)])
+            g.add(arr)
+            g.rays = arr
+    elif k in ("inductor", "coil"):
+        body = VGroup(*[Arc(radius=0.1, start_angle=PI, angle=-PI, color=FG, stroke_width=sw).shift(RIGHT * (-0.3 + 0.2 * i))
+                        for i in range(4)])
+        g.add(_leads(-0.4, 0.4), body)
+    elif k in ("fuse",):
+        body = VGroup(Rectangle(width=0.6, height=0.24, color=FG, stroke_width=sw), Line(LEFT * 0.3, RIGHT * 0.3, color=FG, stroke_width=2))
+        g.add(_leads(-0.3, 0.3), body)
+    else:  # resistor (and anything unknown): zigzag
+        pts = [LEFT * 0.42]
+        for i in range(6):
+            pts.append(RIGHT * (-0.35 + i * 0.14) + UP * (0.2 if i % 2 == 0 else -0.2))
+        pts.append(RIGHT * 0.42)
+        body = VMobject(color=FG, stroke_width=sw).set_points_as_corners(pts)
+        g.add(_leads(-0.42, 0.42), body)
+    cover = Rectangle(width=CL - 0.02, height=0.5, stroke_width=0).set_fill(BG, 1)
+    g.add_to_back(cover)
+    g.body = body if body is not None else g
+    g.kind = k
+    return g
+
+
+class Circuit(Visual):
+    """Real circuit diagram: battery, wires, resistors, bulbs, switches, meters; series or parallel; animated current."""
+    PART_TYPES = {"battery", "cell", "source", "dc", "ac", "generator", "bulb", "lamp", "light", "switch", "key", "ammeter",
+                  "voltmeter", "galvanometer", "motor", "meter", "capacitor", "diode", "led", "inductor", "coil", "fuse", "resistor"}
+
+    def __init__(self, sc, spec):
+        super().__init__(sc, spec)
+        self.parts, self.order = {}, []
+        for i, p in enumerate((spec.get("parts") or [])[:10]):
+            if not isinstance(p, dict):
+                p = {"type": str(p)}
+            t = str(p.get("type") or "resistor").lower().strip()
+            t = t if t in self.PART_TYPES else ("bulb" if "bulb" in t or "lamp" in t else "resistor")
+            pid = clean(p.get("id") or f"{t}{i}", 16)
+            if pid in self.parts:
+                pid = f"{pid}{i}"
+            br = p.get("branch")
+            self.parts[pid] = {"id": pid, "type": t, "label": clean(p.get("label") or p.get("value") or "", 14),
+                               "branch": int(br) if isinstance(br, (int, float)) or str(br).isdigit() else None,
+                               "across": clean(p.get("across"), 16) or None, "closed": bool(p.get("closed", False))}
+            self.order.append(pid)
+        if not any(self.parts[i]["type"] in ("battery", "cell", "source", "dc", "ac", "generator") for i in self.order):
+            self.parts["battery"] = {"id": "battery", "type": "battery", "label": "", "branch": None, "across": None, "closed": False}
+            self.order.insert(0, "battery")
+        self.flowing, self.s, self.speed = False, 0.0, 1.0
+        self.dots, self.lit = None, set()
+
+    # --- geometry
+    def layout(self):
+        P = self.parts
+        src = next(i for i in self.order if P[i]["type"] in ("battery", "cell", "source", "dc", "ac", "generator"))
+        meters = [i for i in self.order if P[i]["across"] and P[i]["across"] in P and i != src]
+        main = [i for i in self.order if i != src and i not in meters and P[i]["branch"] is None]
+        bnums = sorted({P[i]["branch"] for i in self.order if P[i]["branch"] is not None and i not in meters})
+        branches = [[i for i in self.order if P[i]["branch"] == b and i not in meters] for b in bnums]
+        if len(branches) == 1:  # one "branch" is just more series parts
+            main += branches[0]
+            branches = []
+        top, bottom = main[:3], main[3:6]
+        H = 2.8 if not branches else max(3.0, max(len(b) for b in branches) * 1.6 + 0.8)
+        L = max(4.2, max(len(top), len(bottom)) * 1.9 + 1.2)
+        cols = [L + 1.9 * k for k in range(len(branches))] if branches else [L]
+        R = cols[-1]
+        place = {src: (np.array([0, 0, 0]), 90)}
+        for row, y in ((top, H / 2), (bottom, -H / 2)):
+            for k, i in enumerate(row):
+                place[i] = (np.array([L * (k + 1) / (len(row) + 1), y, 0]), 0)
+        for b, x in zip(branches, cols):
+            for k, i in enumerate(b):
+                place[i] = (np.array([x, H / 2 - H * (k + 1) / (len(b) + 1), 0]), -90)
+        wires = [[[0, 0], [0, H / 2], [R, H / 2]], [[0, 0], [0, -H / 2], [R, -H / 2]]]
+        for x in cols:
+            wires.append([[x, H / 2], [x, -H / 2]])
+        paths = []
+        for x in cols:
+            paths.append([[0, 0], [0, H / 2], [x, H / 2], [x, -H / 2], [0, -H / 2], [0, 0]])
+        return place, wires, paths, meters, H, L, R
+
+    def build(self):
+        place, wires, paths, meters, H, L, R = self.layout()
+        self.H = H
+        wire_g = VGroup(*[VMobject(color=WIRE, stroke_width=4).set_points_as_corners([np.array([a, b, 0]) for a, b in w]) for w in wires])
+        joints = VGroup()
+        if len(paths) > 1:
+            for x in [p[2][0] for p in paths][:-1]:
+                joints.add(Dot(np.array([x, H / 2, 0]), radius=0.08, color=WIRE), Dot(np.array([x, -H / 2, 0]), radius=0.08, color=WIRE))
+        self.mobs = {}
+        parts_g = VGroup()
+        for i, (c, ang) in place.items():
+            m = part_symbol(self.parts[i]["type"])
+            m.rotate(ang * DEGREES)
+            for t in [x for x in m.submobjects if isinstance(x, Text)]:
+                t.rotate(-ang * DEGREES)
+            if ang and hasattr(m, "body") and self.parts[i]["type"] in ("battery", "cell", "source", "dc"):
+                for t in [x for x in m.submobjects if isinstance(x, Text)]:
+                    t.shift(np.array([-0.18, 0, 0]))
+            m.move_to(c)
+            m.set_z_index(4)
+            m.ang = ang
+            if self.parts[i]["type"] in ("switch", "key") and self.parts[i]["closed"]:
+                m.lever.rotate(-32 * DEGREES, about_point=m.lever.get_start())
+            self.mobs[i] = m
+            parts_g.add(m)
+        # voltmeters: drawn across their part, bowed away from the loop
+        for i in meters:
+            tgt = self.parts[i]["across"]
+            if tgt not in place:
+                continue
+            c, ang = place[tgt]
+            out = UP if (ang == 0 and c[1] > 0) else DOWN if ang == 0 else RIGHT
+            along = RIGHT if ang == 0 else UP
+            a, b = c - along * CL / 2, c + along * CL / 2
+            off = out * 1.15
+            m = part_symbol(self.parts[i]["type"])
+            m.rotate(0 if ang == 0 else 90 * DEGREES)
+            for t in [x for x in m.submobjects if isinstance(x, Text)]:
+                t.rotate(0 if ang == 0 else -90 * DEGREES)
+            m.move_to(c + off).set_z_index(4)
+            m.ang = 0 if ang == 0 else 90
+            wire_g.add(VMobject(color=WIRE, stroke_width=3).set_points_as_corners([a, a + off, c + off - along * CL / 2]),
+                       VMobject(color=WIRE, stroke_width=3).set_points_as_corners([c + off + along * CL / 2, b + off, b]))
+            joints.add(Dot(a, radius=0.07, color=WIRE), Dot(b, radius=0.07, color=WIRE))
+            self.mobs[i] = m
+            parts_g.add(m)
+        self.paths = [VMobject().set_points_as_corners([np.array([a, b, 0]) for a, b in p]) for p in paths]
+        self.group = VGroup(wire_g, joints, parts_g)
+        # value labels sit outside the loop
+        self.vlabels = {}
+        for i, m in self.mobs.items():
+            text = self.parts[i]["label"]
+            if not text:
+                continue
+            self.vlabels[i] = self.value_label(i, text)
+        full = VGroup(self.group, *self.vlabels.values())
+        k = min(1.5, (MAXW - 0.6) / full.width, (ZONE_TOP - ZONE_BOT - 0.3) / full.height)
+        shift = np.array([ZX, (ZONE_TOP + ZONE_BOT) / 2, 0]) - full.get_center()
+        for m in [full] + self.paths:
+            m.scale(k, about_point=ORIGIN).shift(shift)
+        self.k = k
+        for m in self.vlabels.values():
+            m.set_z_index(5)
+        anims = [Create(wire_g, run_time=1.2), FadeIn(joints)]
+        anims += [LaggedStart(*[FadeIn(m, scale=0.85) for m in parts_g], lag_ratio=0.15)]
+        anims += [FadeIn(m) for m in self.vlabels.values()]
+        return anims
+
+    def value_label(self, i, text, k=1.0):
+        m = self.mobs[i]
+        lab = txt(text, 26, FG, weight=MEDIUM, n=14)
+        fit(lab, w=1.9, h=0.4)
+        lab.scale(k)
+        ang = getattr(m, "ang", 0)
+        across = any(p["across"] == i for p in self.parts.values())
+        if ang == 90 and m.get_center()[0] < 0.5:      # the source on the left side
+            lab.next_to(m, LEFT, buff=0.2 * k)
+        elif ang in (90, -90):
+            lab.next_to(m, RIGHT, buff=0.22 * k)
+        else:
+            up = m.get_center()[1] > 0
+            if across:
+                up = not up
+            lab.next_to(m.body if hasattr(m, "body") else m, UP if up else DOWN, buff=0.32 * k)
+        return lab
+
+    def obstacles(self):
+        return [self.group] + list(self.vlabels.values())
+
+    def find(self, t):
+        if t is None:
+            return None
+        s = str(t).strip().lower()
+        for i in self.order:
+            if i.lower() == s:
+                return i
+        for i in self.order:
+            if self.parts[i]["type"] == s or s in self.parts[i]["label"].lower() or s in i.lower():
+                return i
+        if isinstance(t, (int, float)) and 0 <= int(t) < len(self.order):
+            return self.order[int(t)]
+        return None
+
+    def mob_of(self, t):
+        return self.mobs.get(t) if t else None
+
+    # --- current
+    def can_flow(self):
+        return not any(p["type"] in ("switch", "key") and not p["closed"] and p["id"] in self.mobs for p in self.parts.values()
+                       if p["branch"] is None)
+
+    def start_flow(self, speed=1.0):
+        self.speed = max(0.3, min(3.0, float(speed or 1.0)))
+        anims = self.light(True)
+        if not self.flowing:
+            info = []
+            for p in self.paths:
+                Lp = sum(np.linalg.norm(p.get_points()[k + 3] - p.get_points()[k]) for k in range(0, len(p.get_points()) - 3, 4))
+                n = max(6, int(Lp / 0.55))
+                info += [(p, Lp, Lp * j / n) for j in range(n)]
+            self.dot_info = info
+            dots = VGroup(*[Dot(radius=0.065 * max(self.k, 0.7), color=HOT) for _ in info])
+            dots.set_z_index(2)
+
+            def upd(g, dt):
+                self.s += dt * self.speed * 1.1 * self.k
+                for d, (p, Lp, off) in zip(g, self.dot_info):
+                    d.move_to(p.point_from_proportion(((self.s + off) / Lp) % 1))
+            upd(dots, 0)
+            dots.add_updater(upd)
+            self.dots = dots
+            anims.append(FadeIn(dots))
+            self.flowing = True
+        return anims
+
+    def stop_flow(self):
+        anims = self.light(False)
+        if self.flowing and self.dots is not None:
+            self.dots.clear_updaters()
+            anims.append(FadeOut(self.dots))
+            self.flowing = False
+        return anims
+
+    def light(self, on, level=1.0):
+        anims = []
+        for i, m in self.mobs.items():
+            if self.parts[i]["type"] not in ("bulb", "lamp", "light", "led"):
+                continue
+            if on and hasattr(m, "halo"):
+                lv = max(0.25, min(1.0, level))
+                anims += [m.halo.animate.set_fill(HOT, 0.28 * lv), m.rays.animate.set_opacity(lv),
+                          m.filament.animate.set_color(HOT), m.body.animate.set_fill(HOT, 0.35 * lv)]
+            elif on and hasattr(m, "rays"):
+                anims.append(m.body.animate.set_fill(HOT, 0.7))
+            elif hasattr(m, "halo"):
+                anims += [m.halo.animate.set_fill(HOT, 0), m.rays.animate.set_opacity(0),
+                          m.filament.animate.set_color(FG), m.body.animate.set_fill(BG, 1)]
+            elif hasattr(m, "rays"):
+                anims.append(m.body.animate.set_fill(BG, 1))
+        return anims
+
+    def op_flow(self, st):
+        if not self.can_flow():
+            sw = next(i for i in self.order if self.parts[i]["type"] in ("switch", "key") and not self.parts[i]["closed"])
+            self.op_close({"target": sw})
+            return
+        self.sc.play(*self.start_flow(st.get("speed", 1.0)), run_time=0.8)
+
+    op_current = op_on = op_flow
+
+    def op_stop(self, st):
+        anims = self.stop_flow()
+        if anims:
+            self.sc.play(*anims, run_time=0.6)
+
+    op_off = op_stop
+
+    def op_speed(self, st):  # more current: dots speed up, bulbs brighten
+        self.speed = max(0.3, min(3.0, float(st.get("speed", st.get("value", 1.5)) or 1.5)))
+        anims = self.light(True, self.speed / 1.5) if self.flowing else []
+        if anims:
+            self.sc.play(*anims, run_time=0.6)
+        else:
+            self.sc.wait(0.3)
+
+    def op_close(self, st):
+        i = self.find(st.get("target")) or next((j for j in self.order if self.parts[j]["type"] in ("switch", "key")), None)
+        if not i or self.parts[i]["type"] not in ("switch", "key"):
+            return self.op_flow(st)
+        m = self.mobs[i]
+        if not self.parts[i]["closed"]:
+            self.parts[i]["closed"] = True
+            self.sc.play(Rotate(m.lever, -32 * DEGREES, about_point=m.lever.get_start()), run_time=0.5)
+        if self.can_flow():
+            self.sc.play(*self.start_flow(st.get("speed", self.speed)), run_time=0.8)
+
+    def op_open(self, st):
+        i = self.find(st.get("target")) or next((j for j in self.order if self.parts[j]["type"] in ("switch", "key")), None)
+        if not i or self.parts[i]["type"] not in ("switch", "key"):
+            return self.op_stop(st)
+        m = self.mobs[i]
+        anims = []
+        if self.parts[i]["closed"]:
+            self.parts[i]["closed"] = False
+            anims.append(Rotate(m.lever, 32 * DEGREES, about_point=m.lever.get_start()))
+        anims += self.stop_flow()
+        if anims:
+            self.sc.play(*anims, run_time=0.6)
+
+    def op_highlight(self, st):
+        ids = [i for i in (self.find(t) for t in (st.get("targets") or [st.get("target")])) if i]
+        color = COLORS.get(str(st.get("color", "")).lower(), HOT)
+        anims = []
+        for i, m in self.mobs.items():
+            anims.append(m.body.animate.set_stroke(color if i in ids else FG, width=6 if i in ids else 4))
+        if anims:
+            self.sc.play(*anims, run_time=0.5)
+
+    def op_change(self, st):
+        i = self.find(st.get("target"))
+        text = clean(st.get("text") or st.get("value"), 14)
+        if not i or not text:
+            return
+        new = self.value_label(i, text, self.k).set_z_index(5)
+        if i in self.vlabels:
+            new.move_to(self.vlabels[i])
+            self.sc.play(Transform(self.vlabels[i], new), Indicate(self.mobs[i].body, color=HOT, scale_factor=1.1), run_time=0.7)
+        else:
+            self.vlabels[i] = new
+            self.sc.play(FadeIn(new), run_time=0.5)
+        if "speed" in st and self.flowing:
+            self.op_speed(st)
+
+    op_measure = op_read = op_set = op_change
+
+    def op_trace(self, st):  # follow the current around the loop once
+        if not self.flowing:
+            return self.op_flow(st)
+        p = self.paths[0]
+        d = Dot(radius=0.13, color=HOT).set_z_index(6)
+        self.sc.play(MoveAlongPath(d, p), run_time=2.4, rate_func=linear)
+        self.sc.remove(d)
+
+
+# ----------------------------------------------------------------------------- illustrations (monuments, places)
+INK = "#F5F5F7"
+
+
+def _S(m, fill=0.06, width=3, color=INK):
+    m.set_stroke(color, width=width)
+    m.set_fill(color, fill)
+    return m
+
+
+def _R(x0, y0, x1, y1, fill=0.06):
+    return _S(Polygon([x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0]), fill)
+
+
+def _P(*pts, fill=0.06):
+    return _S(Polygon(*[[p[0], p[1], 0] for p in pts]), fill)
+
+
+def _L(a, b, width=2, color=INK, op=0.6):
+    return Line([a[0], a[1], 0], [b[0], b[1], 0], stroke_width=width, color=color, stroke_opacity=op)
+
+
+def _arch(cx, y0, w, h, pointed=True, fill=0.0):
+    """Arch outline standing on y0: straight sides, then a pointed (two-centred) or round top."""
+    pts = []
+    n = 14
+    if pointed:
+        R, c = 0.7 * w, cx + 0.2 * w
+        a1 = math.acos((cx - c) / R)
+        sh = max(0.0, h - R * math.sin(a1))
+        pts = [[cx - w / 2, y0]] + [[c + R * math.cos(a), y0 + sh + R * math.sin(a)] for a in np.linspace(math.pi, a1, n)]
+    else:
+        sh = max(0.0, h - w / 2)
+        pts = [[cx - w / 2, y0]] + [[cx + w / 2 * math.cos(a), y0 + sh + w / 2 * math.sin(a)] for a in np.linspace(math.pi, math.pi / 2, n)]
+    right = [[2 * cx - x, y] for x, y in reversed(pts[:-1])]
+    return _S(Polygon(*[[x, y, 0] for x, y in pts + right]), fill, width=2)
+
+
+def _onion(cx, y0, w, h, fill=0.08):
+    left, right = [], []
+    for i in range(41):
+        t = i / 40
+        f = math.sin(math.pi * (0.25 + 0.75 * t)) ** 0.9 * (1 - t ** 3)
+        left.append([cx - w / 2 * f, y0 + h * t, 0])
+    right = [[2 * cx - p[0], p[1], 0] for p in reversed(left[:-1])]
+    dome = _S(Polygon(*(left + right)), fill)
+    fin = VGroup(_L((cx, y0 + h), (cx, y0 + h * 1.18), 3, op=1), Dot([cx, y0 + h * 1.12, 0], radius=0.05 * max(w, 0.6), color=INK))
+    return VGroup(dome, fin)
+
+
+def _chhatri(cx, y0, w, h=None):
+    h = h or w * 0.7
+    base = _R(cx - w / 2, y0, cx + w / 2, y0 + 0.06)
+    pillars = VGroup(*[_L((cx + s * w * 0.38, y0 + 0.06), (cx + s * w * 0.38, y0 + h), 2, op=1) for s in (-1, 0, 1)])
+    roof = _R(cx - w * 0.55, y0 + h, cx + w * 0.55, y0 + h + 0.07)
+    dome = _onion(cx, y0 + h + 0.07, w * 0.85, w * 0.75)
+    return VGroup(base, pillars, roof, dome)
+
+
+def _merlons(x0, x1, y, size=0.2, gap=None, rounded=False):
+    gap = gap or size
+    g = VGroup()
+    x = x0
+    while x + size <= x1 + 1e-6:
+        if rounded:
+            g.add(_arch(x + size / 2, y, size, size * 1.3, pointed=True, fill=0.06))
+        else:
+            g.add(_R(x, y, x + size, y + size))
+        x += size + gap
+    return g
+
+
+def _tri(cx, y0, w, h, fill=0.06):
+    return _P((cx - w / 2, y0), (cx + w / 2, y0), (cx, y0 + h), fill=fill)
+
+
+def draw_taj():
+    P = {}
+    P["plinth"] = VGroup(_R(-3.5, 0, 3.5, 0.45), *[_arch(x, 0.06, 0.26, 0.3, fill=0) for x in np.linspace(-3.1, 3.1, 13)])
+    body = VGroup(_R(-1.6, 0.45, 1.6, 2.35), _R(-0.55, 0.45, 0.55, 2.6), _arch(0, 0.5, 0.72, 1.65))
+    for x in (-1.12, 1.12):
+        body.add(_arch(x, 0.55, 0.42, 0.7), _arch(x, 1.45, 0.42, 0.7))
+    body.add(_L((-1.6, 2.35), (1.6, 2.35), 2, op=1))
+    P["building"] = body
+    P["dome"] = VGroup(_R(-0.78, 2.35, 0.78, 2.78), _onion(0, 2.78, 2.3, 1.75))
+    P["chhatris"] = VGroup(_chhatri(-1.15, 2.35, 0.62), _chhatri(1.15, 2.35, 0.62))
+    mins = VGroup()
+    for x in (-3.05, 3.05):
+        mins.add(_P((x - 0.17, 0.45), (x + 0.17, 0.45), (x + 0.12, 3.75), (x - 0.12, 3.75)))
+        for y in (1.45, 2.45, 3.35):
+            mins.add(_R(x - 0.24, y, x + 0.24, y + 0.07))
+        mins.add(_chhatri(x, 3.75, 0.34))
+    P["minarets"] = mins
+    trees = VGroup()
+    for x in (-4.0, -3.6, 3.6, 4.0):
+        trees.add(_S(Ellipse(width=0.3, height=1.0).move_to([x, 0.5, 0]), 0.15, 2, GOOD))
+    pool = _P((-0.5, 0), (0.5, 0), (0.85, -0.7), (-0.85, -0.7), fill=0.12)
+    pool.set_stroke(ACC, 2).set_fill(ACC, 0.15)
+    P["garden"] = VGroup(trees, pool)
+    order = ["plinth", "building", "dome", "chhatris", "minarets", "garden"]
+    alias = {"main dome": "dome", "onion dome": "dome", "minaret": "minarets", "towers": "minarets", "arch": "building",
+             "iwan": "building", "gate": "building", "facade": "building", "mausoleum": "building", "tomb": "building",
+             "base": "plinth", "platform": "plinth", "pool": "garden", "gardens": "garden", "charbagh": "garden",
+             "kiosks": "chhatris", "chhatri": "chhatris", "small domes": "chhatris"}
+    return P, order, alias
+
+
+def draw_pyramids():
+    P = {}
+
+    def pyr(cx, w, h):
+        ax = cx + w * 0.12
+        front = _P((cx - w / 2, 0), (ax, 0), (cx, h), fill=0.14)
+        side = _P((ax, 0), (cx + w / 2, 0), (cx, h), fill=0.04)
+        lines = VGroup(*[_L((cx - w / 2 * (1 - t) + 0.0, h * t), (cx + (ax - cx) * (1 - t), h * t), 1.5, op=0.35)
+                         for t in np.linspace(0.12, 0.85, 6)])
+        return VGroup(front, side, lines)
+    P["great pyramid"] = pyr(-1.4, 4.4, 3.0)
+    P["khafre"] = pyr(2.1, 3.2, 2.2)
+    P["menkaure"] = pyr(4.2, 1.7, 1.2)
+    sun = VGroup(_S(Circle(radius=0.38).move_to([-4.3, 3.2, 0]), 0.25, 2, HOT),
+                 *[_L((-4.3 + 0.55 * math.cos(a), 3.2 + 0.55 * math.sin(a)), (-4.3 + 0.78 * math.cos(a), 3.2 + 0.78 * math.sin(a)), 2, HOT, 0.8)
+                   for a in np.linspace(0, TAU, 11)[:-1]])
+    P["sun"] = sun
+    dune = VMobject(stroke_color=INK, stroke_width=2, stroke_opacity=0.4).set_points_smoothly(
+        [[-5, -0.25, 0], [-3, -0.1, 0], [-1, -0.3, 0], [1.5, -0.12, 0], [3.5, -0.32, 0], [5.2, -0.15, 0]])
+    P["desert"] = dune
+    order = ["desert", "great pyramid", "khafre", "menkaure", "sun"]
+    alias = {"khufu": "great pyramid", "great": "great pyramid", "largest": "great pyramid", "pyramid": "great pyramid",
+             "second": "khafre", "third": "menkaure", "smallest": "menkaure", "sand": "desert"}
+    return P, order, alias
+
+
+def draw_eiffel():
+    P = {}
+    lo, li = [[-2.0, 0], [-1.45, 0.9], [-0.9, 2.0], [-0.42, 3.1]], [[-1.1, 0], [-0.95, 0.9], [-0.6, 2.0], [-0.3, 3.1]]
+    legs = VGroup()
+    for s in (1, -1):
+        for pts in (lo, li):
+            legs.add(VMobject(stroke_color=INK, stroke_width=3).set_points_smoothly([[s * x, y, 0] for x, y in pts]))
+        for y0, y1 in ((0.05, 0.85), (1.15, 2.0), (2.1, 3.0)):
+            xo0, xo1 = np.interp([y0, y1], [p[1] for p in lo], [p[0] for p in lo])
+            xi0, xi1 = np.interp([y0, y1], [p[1] for p in li], [p[0] for p in li])
+            legs.add(_L((s * xo0, y0), (s * xi1, y1), 1.5, op=0.5), _L((s * xi0, y0), (s * xo1, y1), 1.5, op=0.5))
+    arch = Arc(radius=1.25, start_angle=PI * 0.18, angle=PI * 0.64, stroke_color=INK, stroke_width=3).move_to([0, 0.75, 0])
+    P["base"] = VGroup(legs, arch)
+    P["first floor"] = _R(-1.45, 0.95, 1.45, 1.15)
+    P["second floor"] = _R(-0.82, 2.05, 0.82, 2.2)
+    top = VGroup(_P((-0.42, 3.1), (0.42, 3.1), (0.1, 4.3), (-0.1, 4.3), fill=0.04),
+                 *[_L((-0.42 + 0.27 * t, 3.1 + 1.2 * t), (0.42 - 0.27 * t, 3.1 + 1.2 * t), 1.5, op=0.5) for t in (0.25, 0.5, 0.75)],
+                 _R(-0.18, 4.3, 0.18, 4.45), _L((0, 4.45), (0, 4.95), 3, op=1))
+    P["top"] = top
+    order = ["base", "first floor", "second floor", "top"]
+    alias = {"legs": "base", "arch": "base", "platform": "first floor", "summit": "top", "antenna": "top", "spire": "top"}
+    return P, order, alias
+
+
+def draw_greek():
+    P = {}
+    P["steps"] = VGroup(_R(-3.3, 0, 3.3, 0.2), _R(-3.1, 0.2, 3.1, 0.4), _R(-2.9, 0.4, 2.9, 0.6))
+    cols = VGroup()
+    for x in np.linspace(-2.55, 2.55, 8):
+        cols.add(_R(x - 0.17, 0.6, x + 0.17, 2.7, 0.08), _R(x - 0.25, 2.7, x + 0.25, 2.82), _R(x - 0.22, 0.6, x + 0.22, 0.68),
+                 _L((x, 0.7), (x, 2.65), 1.2, op=0.35))
+    P["columns"] = cols
+    P["roof"] = VGroup(_R(-2.95, 2.82, 2.95, 3.3), _tri(0, 3.3, 6.1, 0.95))
+    order = ["steps", "columns", "roof"]
+    alias = {"pillars": "columns", "column": "columns", "pediment": "roof", "entablature": "roof", "base": "steps", "temple": "columns"}
+    return P, order, alias
+
+
+def draw_castle():
+    P = {}
+    walls = VGroup(_R(-2.0, 0, 2.0, 1.9), _merlons(-2.0, 2.0, 1.9, 0.22))
+    for x in (-1.3, 1.3):
+        walls.add(_arch(x, 1.1, 0.24, 0.45))
+    P["walls"] = walls
+    P["keep"] = VGroup(_R(-0.75, 1.9, 0.75, 3.3), _merlons(-0.75, 0.75, 3.3, 0.2), _arch(0, 2.5, 0.3, 0.5), _tri(0, 3.5, 1.7, 1.0, 0.12))
+    towers = VGroup()
+    for x in (-2.45, 2.45):
+        towers.add(_R(x - 0.5, 0, x + 0.5, 2.8), _merlons(x - 0.5, x + 0.5, 2.8, 0.18), _tri(x, 3.0, 1.25, 1.1, 0.12),
+                   _arch(x, 1.8, 0.24, 0.45), _L((x, 4.1), (x, 4.55), 2, op=1), _P((x, 4.55), (x + 0.4, 4.45), (x, 4.35), fill=0.6).set_stroke(BAD, 2).set_fill(BAD, 0.7))
+    P["towers"] = towers
+    P["gate"] = VGroup(_arch(0, 0, 0.95, 1.25, pointed=False, fill=0.15), *[_L((x, 0), (x, 0.95), 1.5, op=0.6) for x in (-0.25, 0, 0.25)])
+    order = ["walls", "towers", "keep", "gate"]
+    alias = {"wall": "walls", "tower": "towers", "turrets": "towers", "gatehouse": "gate", "door": "gate", "main tower": "keep", "donjon": "keep"}
+    return P, order, alias
+
+
+def draw_fort():
+    P = {}
+    P["walls"] = VGroup(_R(-3.6, 0, 3.6, 1.5), _merlons(-3.6, 3.6, 1.5, 0.2, 0.12, rounded=True))
+    P["gate"] = VGroup(_R(-0.85, 0, 0.85, 2.5), _arch(0, 0, 0.85, 1.55, fill=0.15), _arch(0, 1.75, 0.5, 0.55),
+                       _merlons(-0.85, 0.85, 2.5, 0.2, 0.12, rounded=True))
+    towers = VGroup()
+    for x in (-3.6, 3.6, -1.1, 1.1):
+        w = 0.8 if abs(x) > 3 else 0.42
+        h = 2.1 if abs(x) > 3 else 2.75
+        towers.add(_R(x - w / 2, 0, x + w / 2, h))
+    P["towers"] = towers
+    P["domes"] = VGroup(*[_chhatri(x, 2.1 if abs(x) > 3 else 2.75, 0.75 if abs(x) > 3 else 0.42) for x in (-3.6, 3.6, -1.1, 1.1)],
+                        *[_chhatri(x, 2.6, 0.32) for x in (-0.45, 0, 0.45)])
+    order = ["walls", "towers", "gate", "domes"]
+    alias = {"wall": "walls", "ramparts": "walls", "bastions": "towers", "tower": "towers", "gateway": "gate", "darwaza": "gate",
+             "lahori gate": "gate", "chhatris": "domes", "pavilions": "domes", "dome": "domes"}
+    return P, order, alias
+
+
+def draw_colosseum():
+    P = {}
+    outline = _P((-3.4, 0), (3.4, 0), (3.4, 1.5), (3.0, 1.5), (3.0, 2.2), (2.5, 2.2), (2.5, 3.0), (-3.4, 3.0))
+    tiers = VGroup(outline, *[_L((-3.4, y), (x, y), 2, op=0.9) for y, x in ((0.75, 3.4), (1.5, 3.0), (2.25, 2.5))])
+    P["tiers"] = tiers
+    arches = VGroup()
+    for k, (y, xmax) in enumerate(((0.06, 3.3), (0.81, 2.9), (1.56, 2.4))):
+        for x in np.arange(-3.05, xmax - 0.2, 0.62):
+            arches.add(_arch(x + 0.15, y, 0.38, 0.6, pointed=False))
+    P["arches"] = arches
+    P["windows"] = VGroup(*[_R(x, 2.5, x + 0.18, 2.75, 0.0) for x in np.arange(-3.0, 2.2, 0.62)])
+    P["ruins"] = VGroup(*[_L((3.0, y), (3.4, y - 0.1), 1.5, op=0.5) for y in (1.7, 1.9, 2.1)])
+    order = ["tiers", "arches", "windows", "ruins"]
+    alias = {"arch": "arches", "levels": "tiers", "facade": "tiers", "walls": "tiers", "ruined": "ruins", "broken": "ruins"}
+    return P, order, alias
+
+
+def _roof(cx, y, w):
+    return _P((cx - w / 2 - 0.25, y + 0.18), (cx - w / 2, y), (cx + w / 2, y), (cx + w / 2 + 0.25, y + 0.18),
+              (cx + w * 0.3, y + 0.42), (cx - w * 0.3, y + 0.42), fill=0.14)
+
+
+def draw_pagoda():
+    P = {}
+    base = _R(-1.6, 0, 1.6, 0.3)
+    tiers, roofs = VGroup(), VGroup()
+    y, w = 0.3, 2.3
+    for i in range(5):
+        tiers.add(_R(-w / 2, y, w / 2, y + 0.5), _arch(0, y + 0.06, 0.24, 0.36))
+        roofs.add(_roof(0, y + 0.5, w + 0.3))
+        y += 0.92
+        w *= 0.8
+    P["base"] = base
+    P["tiers"] = tiers
+    P["roofs"] = roofs
+    P["spire"] = VGroup(_L((0, y - 0.5), (0, y + 0.35), 3, op=1), *[Circle(radius=0.07 + 0.01 * i).set_stroke(INK, 2).move_to([0, y - 0.3 + 0.18 * i, 0]) for i in range(4)])
+    order = ["base", "tiers", "roofs", "spire"]
+    alias = {"roof": "roofs", "storeys": "tiers", "floors": "tiers", "top": "spire", "finial": "spire"}
+    return P, order, alias
+
+
+def draw_hindu_temple():
+    P = {}
+    P["platform"] = VGroup(_R(-3.4, 0, 3.0, 0.3), _R(-3.2, 0.3, 2.8, 0.5))
+    left = [[-1.15, 0.5], [-1.2, 1.4], [-1.05, 2.5], [-0.75, 3.4], [-0.38, 3.95]]
+    sh = VMobject(stroke_color=INK, stroke_width=3)
+    pts = [[x + 0.9, y, 0] for x, y in left]
+    sh.set_points_smoothly(pts)
+    sh2 = sh.copy().flip(UP, about_point=[0.9, 0, 0])
+    bands = VGroup(*[_L((np.interp(y, [p[1] for p in left], [p[0] for p in left]) + 0.9, y),
+                        (-np.interp(y, [p[1] for p in left], [p[0] for p in left]) + 0.9, y), 1.5, op=0.5) for y in np.arange(0.9, 3.9, 0.35)])
+    P["shikhara"] = VGroup(sh, sh2, bands)
+    P["amalaka"] = VGroup(_S(Ellipse(width=0.95, height=0.28).move_to([0.9, 4.08, 0]), 0.12),
+                          _S(Circle(radius=0.12).move_to([0.9, 4.36, 0]), 0.2), _L((0.9, 4.48), (0.9, 4.8), 3, op=1))
+    P["door"] = _arch(0.9, 0.5, 0.55, 0.95, fill=0.15)
+    P["mandapa"] = VGroup(_R(-3.0, 0.5, -0.4, 1.55), *[_L((x, 0.5), (x, 1.55), 2, op=0.7) for x in np.linspace(-2.8, -0.6, 6)],
+                          _P((-3.2, 1.55), (-0.2, 1.55), (-1.0, 2.35), (-2.4, 2.35), fill=0.1), _S(Ellipse(width=0.6, height=0.18).move_to([-1.7, 2.44, 0]), 0.1))
+    order = ["platform", "mandapa", "shikhara", "amalaka", "door"]
+    alias = {"tower": "shikhara", "spire": "shikhara", "vimana": "shikhara", "gopuram": "shikhara", "hall": "mandapa",
+             "sanctum": "door", "garbhagriha": "door", "kalasha": "amalaka", "top": "amalaka", "base": "platform", "jagati": "platform"}
+    return P, order, alias
+
+
+def draw_stupa():
+    P = {}
+    P["platform"] = VGroup(_R(-3.0, 0, 3.0, 0.35), _R(-2.6, 0.35, 2.6, 0.7))
+    dome = Arc(radius=2.2, start_angle=0, angle=PI).move_to([0, 0.7 + 1.1, 0])
+    dome = _S(Polygon(*[[2.2 * math.cos(a), 0.7 + 2.0 * math.sin(a), 0] for a in np.linspace(0, PI, 40)]), 0.08)
+    P["dome"] = dome
+    P["harmika"] = VGroup(_R(-0.4, 2.7, 0.4, 3.05), *[_L((x, 2.7), (x, 3.05), 1.5, op=0.6) for x in (-0.2, 0, 0.2)])
+    P["chhatra"] = VGroup(_L((0, 3.05), (0, 4.0), 3, op=1), *[_R(-w, y, w, y + 0.06) for w, y in ((0.55, 3.3), (0.42, 3.6), (0.3, 3.88))])
+    P["torana"] = VGroup(_R(-4.3, 0, -4.12, 2.1), _R(-3.48, 0, -3.3, 2.1), *[_R(-4.55, y, -3.05, y + 0.12) for y in (1.6, 1.9, 2.2)])
+    order = ["platform", "dome", "harmika", "chhatra", "torana"]
+    alias = {"anda": "dome", "umbrella": "chhatra", "parasol": "chhatra", "gateway": "torana", "gate": "torana", "railing": "platform", "base": "platform"}
+    return P, order, alias
+
+
+def draw_minar():
+    P = {}
+    tower, balc = VGroup(), VGroup()
+    y, w = 0, 1.5
+    for i, h in enumerate((1.4, 1.0, 0.8, 0.6, 0.5)):
+        w2 = w * 0.84
+        tower.add(_P((-w / 2, y), (w / 2, y), (w2 / 2, y + h), (-w2 / 2, y + h)))
+        for f in np.linspace(-0.35, 0.35, 5):
+            tower.add(_L((f * w, y + 0.05), (f * w2, y + h - 0.05), 1.2, op=0.35))
+        y += h
+        balc.add(_R(-w2 / 2 - 0.16, y, w2 / 2 + 0.16, y + 0.08))
+        w = w2
+    P["tower"] = tower
+    P["balconies"] = balc
+    P["top"] = VGroup(_onion(0, y + 0.08, w * 0.9, 0.5))
+    order = ["tower", "balconies", "top"]
+    alias = {"storeys": "tower", "minar": "tower", "flutes": "tower", "balcony": "balconies", "dome": "top", "cupola": "top"}
+    return P, order, alias
+
+
+def draw_gate():
+    P = {}
+    P["arch"] = VGroup(_R(-1.9, 0, 1.9, 3.0), _arch(0, 0, 1.4, 2.4, pointed=False, fill=0.0))
+    P["attic"] = VGroup(_R(-2.05, 3.0, 2.05, 3.25), _R(-1.6, 3.25, 1.6, 3.75), _R(-1.0, 3.75, 1.0, 4.05),
+                        _S(Polygon(*[[0.8 * math.cos(a), 4.05 + 0.3 * math.sin(a), 0] for a in np.linspace(0, PI, 20)]), 0.1))
+    P["base"] = _R(-2.4, -0.2, 2.4, 0)
+    order = ["base", "arch", "attic"]
+    alias = {"archway": "arch", "top": "attic", "cornice": "attic", "bowl": "attic", "flame": "base", "plinth": "base"}
+    return P, order, alias
+
+
+def draw_bridge():
+    P = {}
+    towers = VGroup()
+    for x in (-2.0, 2.0):
+        towers.add(_R(x - 0.35, -0.6, x - 0.18, 3.4), _R(x + 0.18, -0.6, x + 0.35, 3.4), _R(x - 0.35, 2.8, x + 0.35, 3.0), _R(x - 0.35, 1.6, x + 0.35, 1.75))
+    P["towers"] = towers
+    P["deck"] = VGroup(_R(-4.6, 0.55, 4.6, 0.75), _L((-4.6, -0.6), (4.6, -0.6), 2, ACC, 0.5))
+
+    def cab(a, b, sag):
+        return VMobject(stroke_color=INK, stroke_width=3).set_points_smoothly(
+            [[a + (b - a) * t, 3.3 - sag * 4 * t * (1 - t), 0] for t in np.linspace(0, 1, 15)])
+    cables = VGroup(cab(-2.0, 2.0, 2.4))
+    cables.add(VMobject(stroke_color=INK, stroke_width=3).set_points_smoothly([[-2.0, 3.3, 0], [-3.2, 1.9, 0], [-4.5, 0.75, 0]]))
+    cables.add(VMobject(stroke_color=INK, stroke_width=3).set_points_smoothly([[2.0, 3.3, 0], [3.2, 1.9, 0], [4.5, 0.75, 0]]))
+    for x in np.linspace(-1.6, 1.6, 9):
+        cables.add(_L((x, 0.75), (x, 3.3 - 2.4 * 4 * ((x + 2) / 4) * (1 - (x + 2) / 4)), 1.2, op=0.5))
+    P["cables"] = cables
+    order = ["deck", "towers", "cables"]
+    alias = {"tower": "towers", "pylons": "towers", "cable": "cables", "suspension": "cables", "road": "deck", "water": "deck"}
+    return P, order, alias
+
+
+def draw_skyline():
+    P = {}
+    bl = VGroup()
+    rng = np.random.default_rng(7)
+    x = -4.5
+    while x < 4.4:
+        w = float(rng.uniform(0.6, 1.1))
+        h = float(rng.uniform(1.2, 3.8))
+        bl.add(_R(x, 0, x + w, h, 0.07))
+        for yy in np.arange(0.35, h - 0.2, 0.45):
+            for xx in np.arange(x + 0.15, x + w - 0.15, 0.25):
+                if rng.random() < 0.55:
+                    bl.add(_R(xx, yy, xx + 0.1, yy + 0.16, 0.5).set_stroke(width=0).set_fill(HOT, 0.5))
+        x += w + 0.12
+    P["buildings"] = bl
+    order = ["buildings"]
+    return P, order, {"city": "buildings", "skyline": "buildings"}
+
+
+MONUMENTS = {"taj": draw_taj, "pyramids": draw_pyramids, "eiffel": draw_eiffel, "greek": draw_greek, "castle": draw_castle,
+             "fort": draw_fort, "colosseum": draw_colosseum, "pagoda": draw_pagoda, "hindu_temple": draw_hindu_temple,
+             "stupa": draw_stupa, "minar": draw_minar, "gate": draw_gate, "bridge": draw_bridge, "skyline": draw_skyline}
+MONUMENT_WORDS = [("taj", "taj"), ("mausoleum", "taj"), ("mughal tomb", "taj"), ("humayun", "taj"), ("mosque", "taj"),
+                  ("pyramid", "pyramids"), ("giza", "pyramids"), ("egypt", "pyramids"), ("eiffel", "eiffel"), ("parthenon", "greek"),
+                  ("acropolis", "greek"), ("greek", "greek"), ("roman temple", "greek"), ("pantheon", "greek"), ("castle", "castle"),
+                  ("medieval", "castle"), ("red fort", "fort"), ("fort", "fort"), ("palace", "fort"), ("colosseum", "colosseum"),
+                  ("amphitheatre", "colosseum"), ("pagoda", "pagoda"), ("japan", "pagoda"), ("china", "pagoda"), ("temple", "hindu_temple"),
+                  ("mandir", "hindu_temple"), ("konark", "hindu_temple"), ("khajuraho", "hindu_temple"), ("stupa", "stupa"), ("sanchi", "stupa"),
+                  ("buddh", "stupa"), ("qutub", "minar"), ("minar", "minar"), ("tower of pisa", "minar"), ("india gate", "gate"),
+                  ("arc de", "gate"), ("gateway", "gate"), ("arch", "gate"), ("bridge", "bridge"), ("city", "skyline"), ("skyline", "skyline"),
+                  ("agra", "taj"), ("shah jahan", "taj"), ("mumtaz", "taj"), ("mughal", "taj"), ("akbar", "fort"), ("delhi", "fort"),
+                  ("rajput", "fort"), ("maratha", "fort"), ("shivaji", "fort"), ("ashoka", "stupa"), ("maurya", "stupa"), ("cairo", "pyramids"),
+                  ("pharaoh", "pyramids"), ("paris", "eiffel"), ("france", "eiffel"), ("athens", "greek"), ("rome", "colosseum"),
+                  ("roman", "colosseum"), ("gladiator", "colosseum"), ("chola", "hindu_temple"), ("hampi", "hindu_temple"),
+                  ("kyoto", "pagoda"), ("london", "bridge"), ("golden gate", "bridge"), ("new york", "skyline"), ("dubai", "skyline")]
+
+
+def monument_style(*words):
+    s = " ".join(str(w or "") for w in words).lower()
+    for k in MONUMENTS:
+        if s.strip() == k:
+            return k
+    for w, k in MONUMENT_WORDS:
+        if w in s:
+            return k
+    return None
+
+
+class Picture(Visual):
+    """A drawn illustration of a real place or monument, built part by part, with callouts and camera moves."""
+
+    def __init__(self, sc, spec):
+        super().__init__(sc, spec)
+        self.style = monument_style(spec.get("subject"), spec.get("style")) or monument_style(spec.get("title")) or "gate"
+        self.parts, self.order, self.alias = MONUMENTS[self.style]()
+        self.sky = str(spec.get("sky", "night")).lower()
+        steps = [s for s in (globals().get("SPEC") or {}).get("steps", []) if isinstance(s, dict)]
+        self.later = set()
+        for s in steps:
+            if str(s.get("op", "")).lower() in ("build", "draw", "add"):
+                k = self.find(s.get("target") or s.get("text"))
+                if k:
+                    self.later.add(k)
+        self.hl, self.callouts = set(), []
+
+    def build(self):
+        ground = Line([-5.2, 0, 0], [5.2, 0, 0], stroke_color=INK, stroke_width=2, stroke_opacity=0.5)
+        allp = VGroup(ground, *self.parts.values())
+        k = min((MAXW - 4.4) / allp.width, (ZONE_TOP - ZONE_BOT - 0.15) / allp.height, 1.6)
+        for m in [allp]:
+            m.scale(k).move_to(np.array([ZX, (ZONE_TOP + ZONE_BOT) / 2, 0]))
+        self.ground = ground
+        self.group = allp
+        self.k = k
+        sky = VGroup()
+        if self.sky != "none" and self.style not in ("pyramids",):
+            rng = np.random.default_rng(3)
+            for _ in range(22):
+                x = float(rng.uniform(-6.6, 6.6))
+                y = float(rng.uniform(ZONE_TOP - 1.6, ZONE_TOP + 0.4))
+                if abs(x - ZX) < allp.width / 2 + 0.2 and y < allp.get_top()[1] + 0.1:
+                    continue
+                sky.add(Dot([x, y, 0], radius=float(rng.uniform(0.012, 0.03)), color=WHITE).set_opacity(float(rng.uniform(0.3, 0.8))))
+            moon = Difference(Circle(radius=0.32), Circle(radius=0.3).shift(RIGHT * 0.14 + UP * 0.06), color=INK,
+                              fill_opacity=0.85, stroke_width=0).move_to([allp.get_left()[0] - 1.2, ZONE_TOP - 0.3, 0])
+            sky.add(moon)
+            sky.set_z_index(-2)
+        self.skyg = sky
+        anims = [Create(ground, run_time=0.8)]
+        if len(sky):
+            anims.append(FadeIn(sky, lag_ratio=0.1))
+        now = [self.parts[p] for p in self.order if p not in self.later]
+        if now:
+            anims.append(LaggedStart(*[self.draw_part(m) for m in now], lag_ratio=0.45))
+        return anims
+
+    def draw_part(self, m):
+        return DrawBorderThenFill(m, run_time=1.4, stroke_width=3) if len(m.family_members_with_points()) < 6 else \
+            LaggedStart(*[Create(x) for x in m.family_members_with_points()], lag_ratio=0.04, run_time=1.6)
+
+    def obstacles(self):
+        return [self.group] + [c for c in self.callouts]
+
+    def find(self, t):
+        if t is None:
+            return None
+        s = str(t).strip().lower()
+        if s in self.parts:
+            return s
+        if s in self.alias:
+            return self.alias[s]
+        for k in self.parts:
+            if k in s or s in k:
+                return k
+        for a, k in self.alias.items():
+            if a in s:
+                return k
+        if isinstance(t, (int, float)) and 0 <= int(t) < len(self.order):
+            return self.order[int(t)]
+        return None
+
+    def mob_of(self, t):
+        return self.parts.get(t) if t else None
+
+    def paint(self, k, on, color=HOT):
+        m = self.parts[k]
+        if on:
+            return m.animate.set_stroke(color, opacity=1).set_fill(color, 0.16)
+        cp = MONUMENTS[self.style]()[0][k]
+        cp.scale(self.k).move_to(m)
+        return Transform(m, cp)
+
+    def op_highlight(self, st):
+        ks = [k for k in (self.find(t) for t in (st.get("targets") or [st.get("target")])) if k]
+        color = COLORS.get(str(st.get("color", "")).lower(), HOT)
+        anims = [self.paint(k, False) for k in self.hl - set(ks)] + [self.paint(k, True, color) for k in ks]
+        self.hl = set(ks)
+        if anims:
+            self.sc.play(*anims, run_time=0.7)
+
+    def op_build(self, st):
+        k = self.find(st.get("target") or st.get("text"))
+        if not k:
+            return
+        if k in self.later:
+            self.later.discard(k)
+            self.sc.play(self.draw_part(self.parts[k]))
+        else:
+            self.sc.play(Indicate(self.parts[k], color=HOT, scale_factor=1.04), run_time=0.8)
+
+    op_draw = op_add = op_build
+
+    def op_label(self, st):
+        k = self.find(st.get("target"))
+        text = clean(st.get("text"), 24)
+        if not k or not text:
+            return self.sc.say(text) if text else None
+        m = self.parts[k]
+        if k in self.later:
+            self.op_build({"target": k})
+        self.sc.unfocus()
+        left = m.get_center()[0] < self.group.get_center()[0]
+        lab = txt(text, 26, FG, weight=MEDIUM, n=24)
+        fit(lab, w=2.0, h=0.4)
+        x = self.group.get_left()[0] - 0.3 - lab.width / 2 if left else self.group.get_right()[0] + 0.3 + lab.width / 2
+        y = float(np.clip(m.get_center()[1], ZONE_BOT + 0.3, ZONE_TOP - 0.3))
+        taken = [c.lab.get_center()[1] for c in self.callouts if c.left == left]
+        for _ in range(8):
+            if all(abs(y - t) > 0.55 for t in taken):
+                break
+            y = y - 0.6 if y > ZONE_BOT + 0.9 else y + 0.6
+        lab.move_to([x, y, 0])
+        edge = lab.get_right() + RIGHT * 0.1 if left else lab.get_left() + LEFT * 0.1
+        tip = m.get_center()
+        tip = np.array([m.get_left()[0] + 0.15 if left else m.get_right()[0] - 0.15, tip[1], 0]) if m.width > 1.5 else tip
+        line = Line(edge, tip, stroke_color=ACC, stroke_width=2)
+        dot = Dot(tip, radius=0.06, color=ACC)
+        g = VGroup(lab, line, dot).set_z_index(6)
+        g.lab, g.left = lab, left
+        self.callouts.append(g)
+        self.sc.play(FadeIn(lab, shift=0.1 * (RIGHT if left else LEFT)), Create(line), FadeIn(dot), run_time=0.8)
+
+    def op_trace(self, st):
+        for t in (st.get("targets") or [])[:6]:
+            self.op_highlight({"target": t})
+            self.sc.wait(0.3)
+
+    def op_mark(self, st):
+        self.op_highlight(dict(st, color=st.get("color", "good")))
+
+
+# ----------------------------------------------------------------------------- timeline
+class Timeline(Visual):
+    """Events along a time axis; a marker travels to each event as it is told."""
+
+    def __init__(self, sc, spec):
+        super().__init__(sc, spec)
+        self.events = []
+        for e in (spec.get("events") or spec.get("items") or [])[:7]:
+            if isinstance(e, dict):
+                self.events.append({"year": clean(e.get("year") or e.get("date") or e.get("label"), 12),
+                                    "text": clean(e.get("text") or e.get("event") or "", 40), "icon": e.get("icon")})
+            elif e:
+                self.events.append({"year": "", "text": clean(e, 40), "icon": None})
+        self.events = self.events or [{"year": "", "text": "start", "icon": None}]
+        steps = [s for s in (globals().get("SPEC") or {}).get("steps", []) if isinstance(s, dict)]
+        self.reveal = any(s.get("op") in ("highlight", "go", "next", "trace", "show") for s in steps)
+        self.shown, self.cur, self.marker = set(), None, None
+
+    @staticmethod
+    def wrap(s, n=16):
+        words, lines, cur = s.split(), [], ""
+        for w in words:
+            if len(cur) + len(w) + 1 > n and cur:
+                lines.append(cur)
+                cur = w
+            else:
+                cur = (cur + " " + w).strip()
+        if cur:
+            lines.append(cur)
+        return "\n".join(lines[:3])
+
+    def build(self):
+        n = len(self.events)
+        W = min(MAXW - 0.8, max(6.0, n * 2.0))
+        x0 = ZX - W / 2
+        y = 0.35
+        self.axis = Arrow([x0 - 0.3, y, 0], [x0 + W + 0.4, y, 0], buff=0, stroke_width=4, color=LINE, max_tip_length_to_length_ratio=0.03)
+        self.xs = [x0 + W * (i + 0.5) / n for i in range(n)]
+        self.ticks, self.years, self.texts, self.icons = VGroup(), [], [], []
+        slot = W / n - 0.15
+        for i, (e, x) in enumerate(zip(self.events, self.xs)):
+            self.ticks.add(Dot([x, y, 0], radius=0.09, color=FG))
+            yr = txt(e["year"] or str(i + 1), 36, ACC, weight=SEMIBOLD, n=12)
+            fit(yr, w=slot, h=0.42)
+            yr.move_to([x, y + 0.45, 0])
+            tx = Text(self.wrap(e["text"]), font=FONT, font_size=26, color=FG, line_spacing=0.8) if e["text"] else txt(" ")
+            fit(tx, w=slot, h=1.1)
+            tx.next_to([x, y - 0.25, 0], DOWN, buff=0.05)
+            self.years.append(yr)
+            self.texts.append(tx)
+            ic = None
+            if e.get("icon"):
+                try:
+                    ic = icon_mob(e["icon"], 0.62)
+                    ic.next_to(yr, UP, buff=0.18)
+                except Exception:
+                    ic = None
+            self.icons.append(ic)
+        self.group = VGroup(self.axis, self.ticks, *self.years, *self.texts, *[i for i in self.icons if i is not None])
+        k = min((ZONE_TOP - ZONE_BOT - 0.4) / self.group.height, (MAXW - 0.4) / self.group.width, 1.25)
+        self.group.scale(k)
+        self.group.move_to([ZX, (ZONE_TOP + ZONE_BOT) / 2 + 0.1, 0])
+        anims = [GrowArrow(self.axis), LaggedStart(*[FadeIn(t, scale=0.5) for t in self.ticks], lag_ratio=0.15),
+                 LaggedStart(*[FadeIn(y_, shift=DOWN * 0.1) for y_ in self.years], lag_ratio=0.15)]
+        if not self.reveal:
+            anims.append(LaggedStart(*[FadeIn(t) for t in self.texts], lag_ratio=0.15))
+            anims += [FadeIn(i) for i in self.icons if i is not None]
+            self.shown = set(range(n))
+        return anims
+
+    def obstacles(self):
+        return [self.group]
+
+    def find(self, t):
+        if t is None:
+            return None
+        if isinstance(t, (int, float)) and 0 <= int(t) < len(self.events):
+            return int(t)
+        s = str(t).strip().lower()
+        for i, e in enumerate(self.events):
+            if s and (s == e["year"].lower() or s in e["year"].lower()):
+                return i
+        for i, e in enumerate(self.events):
+            if s and s in e["text"].lower():
+                return i
+        if s.isdigit() and int(s) < len(self.events):
+            return int(s)
+        return None
+
+    def mob_of(self, i):
+        if i is None:
+            return None
+        return VGroup(*[m for m in (self.years[i], self.texts[i], self.ticks[i], self.icons[i]) if m is not None])
+
+    def op_highlight(self, st):
+        i = self.find(st.get("target"))
+        if i is None:
+            i = (self.cur + 1) if self.cur is not None else 0
+            if i >= len(self.events):
+                return
+        anims = []
+        if i not in self.shown:
+            self.shown.add(i)
+            anims.append(FadeIn(self.texts[i], shift=UP * 0.1))
+            if self.icons[i] is not None:
+                anims.append(FadeIn(self.icons[i], scale=0.6))
+        pos = self.ticks[i].get_center()
+        if self.marker is None:
+            self.marker = VGroup(Circle(radius=0.2, stroke_color=HOT, stroke_width=4), Dot(radius=0.1, color=HOT)).move_to(pos).set_z_index(5)
+            anims.append(FadeIn(self.marker, scale=0.5))
+        else:
+            anims.append(self.marker.animate.move_to(pos))
+        if self.cur is not None:
+            anims += [self.years[self.cur].animate.set_color(ACC), self.texts[self.cur].animate.set_opacity(0.6)]
+        anims += [self.years[i].animate.set_color(HOT), self.texts[i].animate.set_opacity(1)]
+        self.cur = i
+        self.sc.play(*anims, run_time=0.9)
+
+    op_go = op_next = op_show = op_mark = op_highlight
+
+    def op_trace(self, st):
+        for t in (st.get("targets") or range(len(self.events)))[:7]:
+            self.op_highlight({"target": t})
+            self.sc.wait(0.3)
+
+    def op_label(self, st):
+        self.sc.say(st.get("text"))
+
+
 PANEL_OPS = {"line", "put", "var", "set_var", "get", "del", "push", "pop"}
 
 
 KINDS = {"row": Nodes, "stack": Nodes, "cycle": Nodes, "tree": Nodes, "network": Nodes, "array": Array,
-         "grid": Grid, "icons": Icons, "flow": Flow, "plot": Plot, "bars": Bars, "equation": Reveal, "compare": Reveal, "bullets": Reveal}
+         "grid": Grid, "icons": Icons, "flow": Flow, "plot": Plot, "bars": Bars, "equation": Reveal, "compare": Reveal, "bullets": Reveal,
+         "circuit": Circuit, "picture": Picture, "timeline": Timeline}
 
 
 # ----------------------------------------------------------------------------- the scene
