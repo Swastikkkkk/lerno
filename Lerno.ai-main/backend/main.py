@@ -274,6 +274,8 @@ Rules:
 - Go beyond the textbook definition: cover how it works inside, operations, trade-offs, common mistakes.
 - (c) Every listed topic gets its own chapter, in order. Never drop or merge a topic, even if the list is long.
 - Keep each goal under 25 words so the plan stays compact.
+- Use the problem's own example values exactly (e.g. Two Sum: nums = [2, 7, 11, 15], target = 9) and work every number out
+  before writing it: every sum, index and output in the goals must be correct.
 - Give every scene a "visual": the drawing that shows the real thing. Never a generic template when a real picture exists:
   electricity, Ohm's law, current, resistors, bulbs, series/parallel -> circuit | trees, BST, heaps, tries, recursion -> tree |
   arrays, strings, pointers, windows -> array | graphs, networks, BFS/DFS -> network | DP tables, matrices -> grid |
@@ -306,6 +308,8 @@ no filler, no "in this video". Examples use real values and show every intermedi
 values, the formula, the substitution and the answer (use an equation visual).
 
 How to teach (this matters most):
+- Every number must be right. Work each sum, index, comparison and output out step by step before writing it, and keep
+  values consistent across narration, notes, the panel and the drawing (if target is 9, every mention says 9).
 - Slow and clear for a beginner. Short sentences (8 to 16 words), plain words, one idea per sentence.
 - Define every term the first time it appears, with a tiny example ("the complement is target minus the number: 9 - 2 = 7").
 - First beat: connect to the previous scene ("We saw the slow way checks every pair. Now we fix that.") and say why this
@@ -1016,8 +1020,106 @@ def resolve_media(spec: dict) -> dict:
     return spec
 
 
+# ----------------------------------------------------------------------------- arithmetic check
+_NUM = r"-?\d+(?:\.\d+)?"
+_SYM_EQ = re.compile(rf"(?<![\w.])({_NUM}(?:\s*[-+−×x*/÷%^]\s*{_NUM})+)\s*=\s*({_NUM})(?!\w|\.\d)")
+_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+          "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"]
+_WN = rf"(?:{_NUM}|{'|'.join(_WORDS)})"
+_WORD_EQ = re.compile(rf"(?<![\w.])({_WN})\s+(plus|minus|times|multiplied by|divided by)\s+({_WN})\s+(equals|is|makes|gives)\s+({_WN})(?!\w|\.\d)", re.I)
+
+
+def _num(w: str) -> str:
+    return str(_WORDS.index(w.lower())) if w.lower() in _WORDS else w
+
+
+def _calc(expr: str) -> float | None:
+    e = expr.replace("−", "-").replace("×", "*").replace("÷", "/").replace("^", "**")
+    e = re.sub(r"(?<=\d)\s*x\s*(?=\d|-)", "*", e)
+    if not re.fullmatch(r"[\d\s.+\-*/%()]+", e):
+        return None
+    try:
+        return float(eval(e, {"__builtins__": {}}, {}))  # digits and operators only, checked above
+    except Exception:
+        return None
+
+
+def _fmt(v: float, like: str) -> str:
+    dec = len(like.split(".")[1]) if "." in like else 0
+    return f"{v:.{dec}f}" if dec else (str(int(round(v))) if abs(v - round(v)) < 1e-9 else f"{v:.2f}".rstrip("0").rstrip("."))
+
+
+def fix_math(text: str, fixes: dict) -> str:
+    """Correct written arithmetic like '2 + 7 = 8' (the model sometimes slips) before it is narrated or drawn."""
+    def sym(m):
+        lhs, rhs = m.group(1), m.group(2)
+        v = _calc(lhs)
+        if v is None:
+            return m.group(0)
+        if "/" in lhs or "÷" in lhs:
+            if abs(float(rhs) - int(v)) < 1e-9:  # integer division in code is fine
+                return m.group(0)
+        if abs(v - float(rhs)) < 1e-6 or ("." in rhs and abs(v - float(rhs)) < 0.5 * 10 ** -len(rhs.split(".")[1])):
+            return m.group(0)
+        good = _fmt(v, rhs)
+        fixes[rhs] = good
+        return m.group(0)[: m.start(2) - m.start(0)] + good + m.group(0)[m.end(2) - m.start(0):]
+
+    def word(m):
+        a_, op, b_, verb, rhs_w = m.groups()
+        rhs = _num(rhs_w)
+        sym_op = {"plus": "+", "minus": "-", "times": "*", "multiplied by": "*", "divided by": "/"}[op.lower()]
+        v = _calc(f"{_num(a_)}{sym_op}{_num(b_)}")
+        if v is None or abs(v - float(rhs)) < 1e-6 or (sym_op == "/" and abs(float(rhs) - int(v)) < 1e-9):
+            return m.group(0)
+        good = _fmt(v, rhs)
+        fixes[rhs] = good
+        return f"{a_} {op} {b_} {verb} {good}"
+    return _WORD_EQ.sub(word, _SYM_EQ.sub(sym, text))
+
+
+def _walk(o, fn):
+    if isinstance(o, str):
+        return fn(o)
+    if isinstance(o, list):
+        return [_walk(x, fn) for x in o]
+    if isinstance(o, dict):
+        return {k: _walk(v, fn) for k, v in o.items()}
+    return o
+
+
+def check_scene_math(d: dict) -> dict:
+    fixes: dict = {}
+    d = _walk(d, lambda t: fix_math(t, fixes))
+    if fixes:
+        _media_log.append(f"math fixed: {fixes}")
+        # a "target"/"sum" that was built on the wrong total follows the correction
+        keys = ("target", "sum", "total", "result", "answer")
+
+        def follow(o):
+            if isinstance(o, dict):
+                out = {}
+                for k, v in o.items():
+                    if isinstance(v, (str, int, float)) and any(w in str(k).lower() for w in keys) and str(v).strip() in fixes:
+                        v = fixes[str(v).strip()]
+                    elif isinstance(v, dict) and any(w in str(v.get("name", v.get("label", ""))).lower() for w in keys) \
+                            and str(v.get("value", "")).strip() in fixes:
+                        v = {**v, "value": fixes[str(v["value"]).strip()]}
+                    out[k] = follow(v)
+                return out
+            if isinstance(o, list):
+                return [follow(x) for x in o]
+            return o
+        d = follow(d)
+        for wrong, good in fixes.items():
+            pat = re.compile(rf"\b(target|sum|total)(\s+(?:of|is|=|equals|value))?\s+{re.escape(wrong)}(?![\w.])", re.I)
+            d = _walk(d, lambda t, pat=pat, good=good: pat.sub(lambda m: m.group(0)[: len(m.group(0)) - len(wrong)] + good, t))
+    return d
+
+
 def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
     """Narration, quiz and the render spec for one scene (runs in the writer thread, includes the TTS call)."""
+    d = check_scene_math(d)
     title = _short(d.get("title"), 48) or f"Part {slot + 1}"
     beats = beats_of(d)
     narration = " ".join(b["say"] for b in beats)
