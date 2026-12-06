@@ -237,6 +237,8 @@ Decide what the request is:
 (a) one concept (e.g. "linked list", "photosynthesis", "Ohm's law")
 (b) a coding / LeetCode-style problem (e.g. "two sum", "longest substring without repeating characters", a pasted problem)
 (c) a syllabus, chapter or list of several topics (teach every topic, in the given order, none skipped)
+(d) a story, not a lesson: an epic, myth, legend, historical event, biography, a place or monument tour, "how X was built"
+    (e.g. "Ramayana: Ravana's defeat", "the fall of Rome", "how the Taj Mahal was built", "life of Ashoka")
 
 Then plan the scenes. Every scene is one short animated video (20 to 60 seconds) with narration.
 Scene roles:
@@ -255,7 +257,11 @@ Scene roles:
 - recap: the 3 or 4 things to remember
 
 Rules:
-- Scene 1 is always the roadmap. Every later goal must say how it builds on the previous scene and what it sets up next.
+- (d) STORY MODE: no roadmap, no recap, no context/explain/example labels, no teaching voice. It plays like a short
+  cinematic documentary: scene 1 is a hook that sets the time and place, then the events in order, each scene one moment
+  (role "moment"), ending on the outcome and why it is remembered. Every scene's visual is "photo" (real paintings, photos
+  of places and portraits, and AI-painted moments). Goals describe what we SEE: characters, how they look, the action, the place.
+- Scene 1 is always the roadmap (except (d)). Every later goal must say how it builds on the previous scene and what it sets up next.
 - The lesson is one story, not separate lectures: each idea is introduced only after the idea it depends on.
 - Assume a beginner. Any key idea (e.g. "complement", "hashing", "recursion") gets its own explain scene with tiny numbers
   before it is used inside a bigger walkthrough.
@@ -284,7 +290,7 @@ Rules:
 {budget}
 
 Return JSON only:
-{{"topic": "short name", "kind": "concept|coding|syllabus", "audience": "who this is for",
+{{"topic": "short name", "kind": "concept|coding|syllabus|story", "audience": "who this is for",
   "chapters": [{{"title": "chapter name", "scenes": [{{"role": "explain", "title": "2 to 5 words", "visual": "circuit", "goal": "exactly what this scene shows, with the concrete values to use"}}]}}]}}"""
 
 SCENES = """You write scenes for an animated lesson about "{topic}" (audience: {audience}).
@@ -709,15 +715,19 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
             parts.append(q)
         out["parts"] = parts or [{"id": "b", "type": "battery", "label": ""}, {"id": "r", "type": "resistor", "label": "R"}]
     elif kind == "photo":
-        src = str(v.get("source") or "").lower()
-        out["source"] = "ai" if src in ("ai", "art", "generate", "generated", "illustration") else "wiki"
-        out["query"] = _short(v.get("query") or v.get("subject"), 60)
-        out["prompt"] = _short(v.get("prompt") or v.get("scene"), 300)
-        out["caption"] = _short(v.get("caption") or v.get("name"), 40)
-        out["sub"] = _short(v.get("sub") or v.get("subtitle"), 50)
-        out["points"] = [_short(p, 40) for p in (v.get("points") or []) if str(p).strip()][:4]
-        if not out["query"] and not out["prompt"]:
-            out["query"] = title
+        def shot(x):
+            src = str(x.get("source") or "").lower()
+            o = {"source": "ai" if src in ("ai", "art", "generate", "generated", "illustration", "painting_ai") else "wiki",
+                 "query": _short(x.get("query") or x.get("subject"), 60), "prompt": _short(x.get("prompt") or x.get("scene"), 320),
+                 "caption": _short(x.get("caption") or x.get("name"), 40), "sub": _short(x.get("sub") or x.get("subtitle"), 50)}
+            if o["source"] == "wiki" and not o["query"]:
+                o["query"] = o["prompt"][:60] or title
+            if o["source"] == "ai" and not o["prompt"]:
+                o["prompt"] = o["query"] or title
+            return o
+        raw = [x for x in (v.get("shots") or []) if isinstance(x, dict)][:4] or [v]
+        out["shots"] = [shot(x) for x in raw]
+        out["points"] = [_short(p, 70) for p in (v.get("points") or []) if str(p).strip()][:4]
     elif kind == "picture":
         out["subject"] = _short(v.get("subject") or title, 40)
         out["style"] = _short(v.get("style"), 20)
@@ -735,9 +745,9 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
     elif kind == "compare":
         for side in ("left", "right"):
             c = v.get(side) if isinstance(v.get(side), dict) else {}
-            out[side] = {"title": _short(c.get("title"), 22), "points": [_short(p, 32) for p in (c.get("points") or [])][:4]}
+            out[side] = {"title": _short(c.get("title"), 22), "points": [_short(p, 64) for p in (c.get("points") or [])][:4]}
     if out["kind"] == "bullets":
-        pts = [_short(p, 44) for p in (v.get("points") or []) if str(p).strip()][:4]
+        pts = [_short(p, 90) for p in (v.get("points") or []) if str(p).strip()][:4]
         if not pts:
             pts = [_short(s_, 44) for s_ in re.split(r"(?<=[.!?])\s+", narration) if s_.strip()][:4]
         out["points"] = pts or [title]
@@ -870,28 +880,65 @@ def ai_image(prompt: str, seed: int = 7) -> tuple[str | None, str]:
     return None, ""
 
 
+def flux_space_image(prompt: str, seed: int = 7) -> tuple[str | None, str]:
+    """Second free lane: FLUX.1-schnell on its public Hugging Face Space (ZeroGPU quota), used when Pollinations is busy."""
+    try:
+        from gradio_client import Client
+        c = Client("black-forest-labs/FLUX.1-schnell", hf_token=os.getenv("HF_TOKEN") or None, verbose=False)
+        res = c.predict(prompt[:400] + ", cinematic digital painting, dramatic lighting, rich detail", seed, False, 1280, 720, 4,
+                        api_name="/infer")
+        img = res[0] if isinstance(res, (list, tuple)) else res
+        img = img.get("path") if isinstance(img, dict) else img
+        if img and os.path.exists(img):
+            path = _save_image(Path(img).read_bytes(), "flux|" + prompt + str(seed))
+            if path:
+                return path, "AI illustration"
+    except Exception as e:
+        _media_log.append(f"flux space: {str(e)[:120]}")
+    return None, ""
+
+
+def painted(prompt: str, seed: int = 7) -> tuple[str | None, str]:
+    """AI image from whichever free lane is open: Pollinations when idle, else the FLUX Space, else wait for Pollinations."""
+    if _ai_lock.locked() and not POLL_TOKEN:
+        p, c = flux_space_image(prompt, seed)
+        if p:
+            return p, c
+    return ai_image(prompt, seed)
+
+
+def fetch_shot(sh: dict, seed: int) -> dict | None:
+    if sh.get("source") == "ai":
+        path, credit = painted(sh.get("prompt") or sh.get("query") or "", seed)
+        if not path and sh.get("query"):
+            path, credit = wiki_image(sh["query"])
+    else:
+        path, credit = wiki_image(sh.get("query") or "")
+        if not path and sh.get("prompt"):
+            path, credit = painted(sh["prompt"], seed)
+    return {**sh, "path": path, "credit": credit} if path else None
+
+
+_shot_pool = ThreadPoolExecutor(max_workers=4)
+
+
 def resolve_media(spec: dict) -> dict:
-    """Fetch the image a photo visual needs before rendering; fall back to a drawn visual if none can be had."""
+    """Fetch every shot a photo visual needs before rendering; fall back to a drawn visual if none can be had."""
     v = spec.get("visual") or {}
     if v.get("kind") != "photo":
         return spec
-    if v.get("source") == "ai":
-        path, credit = ai_image(v.get("prompt") or v.get("query") or spec.get("title", ""))
-        if not path and v.get("query"):
-            path, credit = wiki_image(v["query"])
-    else:
-        path, credit = wiki_image(v.get("query") or spec.get("title", ""))
-        if not path and v.get("prompt"):
-            path, credit = ai_image(v["prompt"])
-    if path:
-        v["path"], v["credit"] = path, credit
+    shots = v.get("shots") or []
+    got = [f.result() for f in [_shot_pool.submit(fetch_shot, sh, 7 + i) for i, sh in enumerate(shots)]]
+    got = [g for g in got if g]
+    if got:
+        v["shots"] = got
         return spec
-    _media_log.append(f"photo fallback: {v.get('source')} q={v.get('query')!r} p={str(v.get('prompt'))[:60]!r}")
-    text = " ".join(str(x) for x in (v.get("query"), v.get("prompt"), spec.get("title")))
+    _media_log.append(f"photo fallback: {[(s.get('source'), s.get('query')) for s in shots]}")
+    text = " ".join(str(x) for s_ in shots for x in (s_.get("query"), s_.get("prompt"))) + " " + str(spec.get("title"))
     if any(w in text.lower() for w in ("taj", "fort", "pyramid", "eiffel", "temple", "stupa", "minar", "castle", "colosseum", "pagoda", "bridge")):
         spec["visual"] = {"kind": "picture", "subject": text[:60]}
     else:
-        pts = [p for p in (v.get("points") or []) if p][:4] or [v.get("caption") or spec.get("title", "")]
+        pts = [p for p in (v.get("points") or []) if p][:4] or [s_.get("caption") for s_ in shots if s_.get("caption")][:4] or [spec.get("title", "")]
         spec["visual"] = {"kind": "bullets", "points": pts}
     return spec
 
@@ -908,7 +955,15 @@ def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
     if len(choices) < 2:
         choices = ["I understand this part", "I need to see it again"]
     ci = d.get("correct_index", 0)
-    spec = resolve_media(normalize_spec(d, title, narration))
+    spec = normalize_spec(d, title, narration)
+    with jobs_lock:
+        jk, topic = (jobs.get(job_id) or {}).get("kind"), (jobs.get(job_id) or {}).get("topic", "")
+    if jk == "story" and spec["visual"]["kind"] not in ("photo", "picture"):
+        first = beats[0]["say"] if beats else title
+        spec["visual"] = {"kind": "photo", "points": [], "shots": [
+            {"source": "ai", "prompt": f"{topic}: {title}. {first}"[:320], "query": f"{topic} {title} painting"[:60], "caption": title[:40], "sub": ""},
+            {"source": "wiki", "query": f"{topic} {title}"[:60], "prompt": f"{topic}, {title}"[:320], "caption": "", "sub": ""}]}
+    spec = resolve_media(spec)
     spec["steps"] = timed_steps(beats, starts, seconds)
     spec["duration"] = round(seconds + 0.9, 2)
     info = {
@@ -955,6 +1010,8 @@ def write_chunk(job_id: str, key: str | None, plan: dict, chunk: list[tuple[int,
                      for k, (_, x) in enumerate(chunk))
     prompt = SCENES.format(topic=plan.get("topic", ""), audience=plan.get("audience", "curious student"),
                            outline=outline, count=len(chunk), chapter=chunk[0][1].get("chapter", ""), todo=todo)
+    if plan.get("kind") == "story":
+        prompt += STORY_MODE
     got = []
     for attempt in range(4):
         try:
@@ -972,7 +1029,7 @@ def write_chunk(job_id: str, key: str | None, plan: dict, chunk: list[tuple[int,
     for k, (slot, plan_scene) in enumerate(chunk):
         thin = k >= len(got) or len([b for b in (got[k].get("beats") or []) if isinstance(b, dict) and b.get("say")]) < 4
         if thin and len(chunk) > 1:  # cut off by the output limit: write this one scene on its own
-            one = SCENES.format(topic=plan.get("topic", ""), audience=plan.get("audience", "curious student"), outline=outline,
+            one = (STORY_MODE if plan.get("kind") == "story" else "") + SCENES.format(topic=plan.get("topic", ""), audience=plan.get("audience", "curious student"), outline=outline,
                                 count=1, chapter=plan_scene.get("chapter", ""),
                                 todo=f"1. [{plan_scene.get('role', 'explain')}] {plan_scene.get('title', '')} (visual: {plan_scene.get('visual') or 'best fit'}): {plan_scene.get('goal', '')}")
             try:
@@ -1015,7 +1072,7 @@ def run_job(job_id: str, req: str, key: str | None, want: int):
                 if isinstance(x, dict) and x.get("title"):
                     flat.append({**x, "chapter": _short(c.get("title"), 40)})
         flat = flat[: (want or MAX_SCENES)]
-        if flat and str(flat[0].get("role", "")).lower() != "roadmap" and len(flat) > 2:
+        if flat and str(flat[0].get("role", "")).lower() != "roadmap" and len(flat) > 2 and plan.get("kind") != "story":
             flat[0]["goal"] = "Start with why this matters and a flowchart roadmap of the lesson, then: " + str(flat[0].get("goal", ""))
         if not flat:
             raise RuntimeError("Could not plan a lesson for that request. Try rephrasing it.")
@@ -1124,6 +1181,22 @@ defeat, the characters?). Coding problems, clear questions, named concepts with 
 
 Return JSON only: {{"specific": true}} or
 {{"specific": false, "question": "short question, max 9 words", "options": ["3 specific, vivid lesson requests the learner might want, each max 12 words"]}}"""
+
+
+STORY_MODE = """
+
+STORY MODE (this overrides the teaching rules above): this is a cinematic documentary, not a lesson.
+- Narrate like a documentary narrator: vivid, concrete, present tense, sensory detail, names, places. No "in this lesson",
+  no "let's learn", no definitions, no recap of what we learned. Each scene's first beat flows on from the previous scene.
+- EVERY scene uses this visual (3 or 4 shots, one per 2 or 3 beats, in story order):
+  {"kind":"photo","shots":[
+     {"source":"wiki","query":"Wikipedia article or painting to show (real place, real person, famous painting)","caption":"short name card","sub":"one line"},
+     {"source":"ai","prompt":"one detailed sentence: who, how they look, what they do, where, light and mood","query":"Wikipedia search for a real painting of the same moment","caption":"..."}]}
+  Use "wiki" for real places, monuments, real people and well-known paintings; "ai" for story moments nobody photographed.
+  Characters must look consistent across shots (repeat their key look in every prompt, e.g. "blue-skinned Rama in golden armour").
+- Steps: {"op":"shot","target":1} switches to that shot (the camera keeps drifting; transitions are automatic). Put one shot
+  step on the beat where the narration reaches that moment. Do not use zoom/wide.
+- "question" and "choices" may be about the story (what happened, who did it)."""
 
 
 class ClarifyIn(BaseModel):
