@@ -860,7 +860,7 @@ def ai_image(prompt: str, seed: int = 7) -> tuple[str | None, str]:
     headers = dict(UA, **({"Authorization": f"Bearer {POLL_TOKEN}"} if POLL_TOKEN else {}))
     for attempt in range(3):
         with _ai_lock:
-            wait = 16 - (time.time() - _ai_last[0])
+            wait = 46 - (time.time() - _ai_last[0])
             if wait > 0 and not POLL_TOKEN:
                 time.sleep(wait)
             try:
@@ -894,17 +894,28 @@ def flux_space_image(prompt: str, seed: int = 7) -> tuple[str | None, str]:
             if path:
                 return path, "AI illustration"
     except Exception as e:
-        _media_log.append(f"flux space: {str(e)[:120]}")
+        msg = str(e)
+        _media_log.append(f"flux space: {msg[:160]}")
+        if "quota" in msg.lower():  # out of free GPU time for now: stop trying for 30 min
+            _flux_ok[0] = False
+            threading.Timer(1800, lambda: _flux_ok.__setitem__(0, True)).start()
     return None, ""
 
 
+_flux_ok = [True]
+
+
 def painted(prompt: str, seed: int = 7) -> tuple[str | None, str]:
-    """AI image from whichever free lane is open: Pollinations when idle, else the FLUX Space, else wait for Pollinations."""
-    if _ai_lock.locked() and not POLL_TOKEN:
+    """AI image from the free lanes: the FLUX Space first (GPU quota), then Pollinations (1 image / 45 s anonymous)."""
+    if POLL_TOKEN:
+        p, c = ai_image(prompt, seed)
+        if p:
+            return p, c
+    if _flux_ok[0]:
         p, c = flux_space_image(prompt, seed)
         if p:
             return p, c
-    return ai_image(prompt, seed)
+    return ai_image(prompt, seed) if not POLL_TOKEN else (None, "")
 
 
 def fetch_shot(sh: dict, seed: int) -> dict | None:
@@ -922,6 +933,46 @@ def fetch_shot(sh: dict, seed: int) -> dict | None:
 _shot_pool = ThreadPoolExecutor(max_workers=4)
 
 
+CLIP_BUDGET = int(os.getenv("CLIP_BUDGET", "12"))   # moving clips per server run (free GPU time is limited)
+_clip_budget: list[str] = []
+_clip_ok = [True]
+
+
+def animate_still(image_path: str, prompt: str) -> str | None:
+    """Free image-to-video: LTX-Video distilled on its public Hugging Face Space. Returns a folder of 1280x720 frames."""
+    if not _clip_ok[0]:
+        return None
+    key = hashlib.sha1(f"{image_path}|{prompt}".encode()).hexdigest()[:16]
+    out = IMG_DIR / f"clip-{key}"
+    if out.exists() and len(list(out.glob("*.jpg"))) > 20:
+        return str(out)
+    try:
+        from gradio_client import Client, handle_file
+        c = Client("Lightricks/ltx-video-distilled", hf_token=os.getenv("HF_TOKEN") or None, verbose=False)
+        motion = (prompt[:300] + ". Slow cinematic camera push in, gentle natural motion, wind, flickering light, "
+                  "characters breathe and move slightly, film look")
+        res = c.predict(motion, "worst quality, blurry, distorted, jittery, text, watermark", handle_file(image_path), None,
+                        512, 896, "image-to-video", 4.0, 9, 42, True, 1.0, True, api_name="/image_to_video")
+        vid = res[0] if isinstance(res, (list, tuple)) else res
+        vid = vid.get("video") if isinstance(vid, dict) and "video" in vid else vid
+        vid = vid.get("path") if isinstance(vid, dict) else vid
+        if not vid or not os.path.exists(vid):
+            raise RuntimeError(f"no video in {str(res)[:120]}")
+        out.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", vid, "-vf",
+                        "fps=24,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720", "-q:v", "3",
+                        str(out / "f%04d.jpg")], check=True, timeout=120)
+        _clip_budget.append(key)
+        return str(out) if len(list(out.glob("*.jpg"))) > 20 else None
+    except Exception as e:
+        msg = str(e)
+        _media_log.append(f"ltx clip: {msg[:160]}")
+        if "quota" in msg.lower():
+            _clip_ok[0] = False
+            threading.Timer(3600, lambda: _clip_ok.__setitem__(0, True)).start()
+        return None
+
+
 def resolve_media(spec: dict) -> dict:
     """Fetch every shot a photo visual needs before rendering; fall back to a drawn visual if none can be had."""
     v = spec.get("visual") or {}
@@ -929,9 +980,19 @@ def resolve_media(spec: dict) -> dict:
         return spec
     shots = v.get("shots") or []
     got = [f.result() for f in [_shot_pool.submit(fetch_shot, sh, 7 + i) for i, sh in enumerate(shots)]]
-    got = [g for g in got if g]
+    seen, uniq = set(), []
+    for g in got:
+        if g and g["path"] not in seen:
+            seen.add(g["path"])
+            uniq.append(g)
+    got = uniq
     if got:
         v["shots"] = got
+        if spec.get("_story") and len(_clip_budget) < CLIP_BUDGET:
+            first = got[0]
+            clip = animate_still(first["path"], first.get("prompt") or first.get("caption") or spec.get("title", ""))
+            if clip:
+                first["clip"] = clip
         return spec
     _media_log.append(f"photo fallback: {[(s.get('source'), s.get('query')) for s in shots]}")
     text = " ".join(str(x) for s_ in shots for x in (s_.get("query"), s_.get("prompt"))) + " " + str(spec.get("title"))
@@ -958,6 +1019,8 @@ def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
     spec = normalize_spec(d, title, narration)
     with jobs_lock:
         jk, topic = (jobs.get(job_id) or {}).get("kind"), (jobs.get(job_id) or {}).get("topic", "")
+    if jk == "story":
+        spec["_story"] = True
     if jk == "story" and spec["visual"]["kind"] not in ("photo", "picture"):
         first = beats[0]["say"] if beats else title
         spec["visual"] = {"kind": "photo", "points": [], "shots": [
@@ -1042,7 +1105,9 @@ def write_chunk(job_id: str, key: str | None, plan: dict, chunk: list[tuple[int,
         d = got[k] if k < len(got) and got[k] else {"title": plan_scene.get("title"), "narration": plan_scene.get("goal"),
                                          "visual": {"kind": "bullets", "points": []}}
         d.setdefault("title", plan_scene.get("title"))
-        if not d.get("kicker"):
+        if plan.get("kind") == "story":  # stories are not lessons: no "Context" / "Step 2" labels
+            d["kicker"] = _short(plan.get("topic"), 36)
+        elif not d.get("kicker"):
             d["kicker"] = plan_scene.get("chapter") if plan.get("kind") == "syllabus" else str(plan_scene.get("role", "")).title()
         info, spec = write_scene(job_id, slot, d)
         with jobs_lock:
