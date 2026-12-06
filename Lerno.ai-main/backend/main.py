@@ -272,7 +272,14 @@ Rules:
   electricity, Ohm's law, current, resistors, bulbs, series/parallel -> circuit | trees, BST, heaps, tries, recursion -> tree |
   arrays, strings, pointers, windows -> array | graphs, networks, BFS/DFS -> network | DP tables, matrices -> grid |
   history, monuments, places, empires -> picture (the monument or place) and timeline (dates) | systems, people, real-world
-  processes -> icons | functions, motion, growth -> plot | numericals -> equation | algorithms, decisions, the roadmap -> flow.
+  processes -> icons | functions, motion, growth -> plot | numericals -> equation | algorithms, decisions, the roadmap -> flow |
+  a real person (scientist, ruler, author) when they are introduced -> photo (their real portrait) | what a real place or object
+  actually looks like -> photo | a story, myth, epic or historical event scene (Ramayana, a battle, a discovery moment) -> photo
+  with an AI-painted scene described in detail.
+- Show the thing itself. "How was X built" -> picture scenes that build the monument part by part in construction order, plus a
+  photo of the real thing; never answer it with a timeline. A timeline is only for a question about dates, at most one per lesson.
+- Story topics (epics, myths, historical events): tell the story scene by scene, each scene a painted moment with the characters,
+  their look and the action (e.g. "Rama on his chariot shooting a glowing arrow at ten-headed Ravana on the battlefield of Lanka").
   Use at least 3 different visuals across a lesson; code only appears in the code scene's side panel.
 {budget}
 
@@ -334,8 +341,17 @@ VISUALS (use the scene's planned visual; draw the real thing, never a generic te
     minar: tower, balconies, top | gate: base, arch, attic | bridge: deck, towers, cables.
     steps: {{"op":"highlight","target":"dome"}} (the camera moves in) / {{"op":"label","target":"minarets","text":"4 minarets"}} (callout) /
     {{"op":"build","target":"dome"}} (draw that part now, e.g. telling how it was built, in order).
+- {{"kind":"photo","source":"wiki","query":"Georg Ohm","caption":"Georg Simon Ohm","sub":"German physicist, 1789 to 1854","points":["Schoolteacher","1827: published his law"]}}
+    a REAL photo or portrait from Wikipedia: people when they are introduced, real places, objects, artworks. query = the exact
+    Wikipedia article name. caption = name card; sub = one line under it; points = up to 4 facts revealed with {{"op":"next"}}.
+- {{"kind":"photo","source":"ai","prompt":"Rama in golden armour on a chariot drawing a great bow, a glowing arrow flying at ten-headed Ravana, battlefield of Lanka at dusk","caption":"The final battle"}}
+    an AI-painted scene for stories, myths, epics, historical moments and settings. Describe characters, how they look, the
+    action, the place and the light in one detailed sentence. Never use "ai" for a real person's face.
+    photo steps: {{"op":"zoom","x":0.6,"y":0.3,"amount":1.8}} (camera moves into that spot: x,y from 0 to 1, left/top first) /
+    {{"op":"wide"}} (back out) / {{"op":"next"}} (next fact) / {{"op":"highlight","target":1}}.
 - {{"kind":"timeline","events":[{{"year":"1632","text":"Construction begins","icon":"building"}}]}}  dates in order (history, discoveries,
     a person's life, versions), max 6, text max 5 words; {{"op":"highlight","target":"1632"}} reveals that event and moves the marker there.
+    Only when the dates themselves are the point; never instead of showing the thing.
 - {{"kind":"array","items":["2","7","11","15"]}}  ALWAYS use this for arrays, strings (one char per cell) and lists of numbers: cells with indices (two pointers, sliding window, binary search, prefix sums, sorting walkthroughs). Max 10 items.
 - {{"kind":"row","style":"boxes|nodes|circles","items":["A","B","C"],"arrows":true,"terminal":"null"}}
     nodes = linked-list nodes with a pointer cell (add "terminal":"null"); boxes with arrows = pipeline / process / timeline. Max 7 items, 12 chars each.
@@ -437,7 +453,7 @@ class Lesson(Scene):
 HERE = Path(__file__).resolve().parent
 ENGINE = (HERE / "scene_engine.py").read_text(encoding="utf-8")
 KINDS = {"row", "stack", "tree", "cycle", "network", "plot", "bars", "equation", "compare", "bullets", "array", "grid", "icons", "flow",
-         "circuit", "picture", "timeline"}
+         "circuit", "picture", "timeline", "photo"}
 CIRCUIT_PARTS = {"battery", "cell", "source", "dc", "ac", "generator", "bulb", "lamp", "light", "switch", "key", "ammeter", "voltmeter",
                  "galvanometer", "motor", "meter", "capacitor", "diode", "led", "inductor", "coil", "fuse", "resistor"}
 
@@ -554,7 +570,8 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
     kind = {"list": "row", "array": "row", "linkedlist": "row", "linked_list": "row", "pipeline": "row",
             "flow": "row", "graph": "network", "chart": "bars", "math": "equation",
             "comparison": "compare", "text": "bullets", "circuit_diagram": "circuit", "electric_circuit": "circuit", "schematic": "circuit",
-            "illustration": "picture", "monument": "picture", "image": "picture", "drawing": "picture", "place": "picture",
+            "illustration": "picture", "monument": "picture", "drawing": "picture", "place": "picture",
+            "image": "photo", "portrait": "photo", "person": "photo", "art": "photo", "painting": "photo", "scene": "photo",
             "history": "timeline", "dates": "timeline", "binary_tree": "tree", "bst": "tree", "heap": "tree"}.get(kind, kind)
     if kind == "flowchart":
         kind = "flow"
@@ -690,6 +707,16 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
                 q["closed"] = True
             parts.append(q)
         out["parts"] = parts or [{"id": "b", "type": "battery", "label": ""}, {"id": "r", "type": "resistor", "label": "R"}]
+    elif kind == "photo":
+        src = str(v.get("source") or "").lower()
+        out["source"] = "ai" if src in ("ai", "art", "generate", "generated", "illustration") else "wiki"
+        out["query"] = _short(v.get("query") or v.get("subject"), 60)
+        out["prompt"] = _short(v.get("prompt") or v.get("scene"), 300)
+        out["caption"] = _short(v.get("caption") or v.get("name"), 40)
+        out["sub"] = _short(v.get("sub") or v.get("subtitle"), 50)
+        out["points"] = [_short(p, 40) for p in (v.get("points") or []) if str(p).strip()][:4]
+        if not out["query"] and not out["prompt"]:
+            out["query"] = title
     elif kind == "picture":
         out["subject"] = _short(v.get("subject") or title, 40)
         out["style"] = _short(v.get("style"), 20)
@@ -760,6 +787,92 @@ def timed_steps(beats: list[dict], starts: list[float], seconds: float) -> list[
     return steps[:18]
 
 
+# ----------------------------------------------------------------------------- images (free: Wikipedia + Pollinations)
+IMG_DIR = MEDIA / "img"
+IMG_DIR.mkdir(parents=True, exist_ok=True)
+UA = {"User-Agent": "Xplainr/1.0 (https://github.com/Swastikkkkk/lerno)"}
+
+
+def _save_image(content: bytes, key: str) -> str | None:
+    from io import BytesIO
+    from PIL import Image
+    try:
+        im = Image.open(BytesIO(content)).convert("RGB")
+        if im.width < 200 or im.height < 200:
+            return None
+        im.thumbnail((1600, 1600))
+        out = IMG_DIR / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".jpg")
+        im.save(out, "JPEG", quality=90)
+        return str(out)
+    except Exception as e:
+        print("image decode failed:", e, flush=True)
+        return None
+
+
+def wiki_image(query: str) -> tuple[str | None, str]:
+    """Lead image of the best-matching Wikipedia article (pageimages only returns freely licensed files)."""
+    try:
+        r = requests.get("https://en.wikipedia.org/w/api.php", headers=UA, timeout=15, params={
+            "action": "query", "format": "json", "generator": "search", "gsrsearch": query, "gsrlimit": 3,
+            "prop": "pageimages", "piprop": "thumbnail|name", "pithumbsize": 1400, "pilicense": "free", "redirects": 1})
+        pages = sorted((r.json().get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+        for pg in pages:
+            url = (pg.get("thumbnail") or {}).get("source")
+            if not url:
+                continue
+            img = requests.get(url, headers=UA, timeout=20)
+            if img.status_code == 200:
+                path = _save_image(img.content, url)
+                if path:
+                    return path, f"Image: Wikimedia Commons ({pg.get('title', '')})"
+    except Exception as e:
+        print("wiki image failed:", e, flush=True)
+    return None, ""
+
+
+def ai_image(prompt: str, seed: int = 7) -> tuple[str | None, str]:
+    """Free text-to-image (Pollinations, no key) for story scenes, objects and settings. Never used for real people."""
+    from urllib.parse import quote
+    style = ", cinematic digital painting, dramatic lighting, rich detail, 16:9, no text, no watermark"
+    try:
+        url = f"https://image.pollinations.ai/prompt/{quote(prompt[:400] + style)}"
+        r = requests.get(url, params={"width": 1280, "height": 720, "nologo": "true", "seed": seed, "model": "flux"},
+                         headers=UA, timeout=90)
+        if r.status_code == 200 and r.headers.get("content-type", "").startswith("image"):
+            path = _save_image(r.content, url + str(seed))
+            if path:
+                return path, "AI illustration"
+        print("ai image http", r.status_code, flush=True)
+    except Exception as e:
+        print("ai image failed:", e, flush=True)
+    return None, ""
+
+
+def resolve_media(spec: dict) -> dict:
+    """Fetch the image a photo visual needs before rendering; fall back to a drawn visual if none can be had."""
+    v = spec.get("visual") or {}
+    if v.get("kind") != "photo":
+        return spec
+    if v.get("source") == "ai":
+        path, credit = ai_image(v.get("prompt") or v.get("query") or spec.get("title", ""))
+        if not path and v.get("query"):
+            path, credit = wiki_image(v["query"])
+    else:
+        path, credit = wiki_image(v.get("query") or spec.get("title", ""))
+        if not path and v.get("prompt"):
+            path, credit = ai_image(v["prompt"])
+    if path:
+        v["path"], v["credit"] = path, credit
+        return spec
+    text = " ".join(str(x) for x in (v.get("query"), v.get("prompt"), spec.get("title")))
+    if any(w in text.lower() for w in ("taj", "fort", "pyramid", "eiffel", "temple", "stupa", "minar", "castle", "colosseum", "pagoda", "bridge")):
+        spec["visual"] = {"kind": "picture", "subject": text[:60]}
+    else:
+        pts = [p for p in (v.get("points") or []) if p][:4] or [v.get("caption") or spec.get("title", "")]
+        spec["visual"] = {"kind": "bullets", "points": pts}
+    return spec
+
+
 def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
     """Narration, quiz and the render spec for one scene (runs in the writer thread, includes the TTS call)."""
     title = _short(d.get("title"), 48) or f"Part {slot + 1}"
@@ -772,7 +885,7 @@ def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
     if len(choices) < 2:
         choices = ["I understand this part", "I need to see it again"]
     ci = d.get("correct_index", 0)
-    spec = normalize_spec(d, title, narration)
+    spec = resolve_media(normalize_spec(d, title, narration))
     spec["steps"] = timed_steps(beats, starts, seconds)
     spec["duration"] = round(seconds + 0.9, 2)
     info = {
@@ -960,6 +1073,44 @@ class TranslateIn(BaseModel):
 @app.get("/health")
 def health():
     return {"ok": True, "server_key": bool(GEMINI_KEY), "nvidia": bool(NVIDIA_KEY), "free_llm": FREE_URL, "murf": bool(MURF_KEY), "jobs": len(jobs)}
+
+
+CLARIFY = """A learner typed this into an app that turns a request into an animated video lesson:
+<<{req}>>
+
+Is it specific enough to make a great lesson? It is NOT specific when it is just a broad name that could mean very different
+videos (e.g. "Taj Mahal": its history, how it was built, its architecture? "Ramayana": the whole story, one episode like Ravana's
+defeat, the characters?). Coding problems, clear questions, named concepts with an obvious lesson ("binary search", "Ohm's law",
+"photosynthesis") and anything already detailed ARE specific.
+
+Return JSON only: {{"specific": true}} or
+{{"specific": false, "question": "short question, max 9 words", "options": ["3 specific, vivid lesson requests the learner might want, each max 12 words"]}}"""
+
+
+class ClarifyIn(BaseModel):
+    prompt: str
+
+
+_clarify_cache: dict[str, dict] = {}
+
+
+@app.post("/clarify")
+def clarify(body: ClarifyIn):
+    req = body.prompt.strip()[:400]
+    if not req or len(req.split()) > 8 or "\n" in req:
+        return {"specific": True}
+    if req.lower() in _clarify_cache:
+        return _clarify_cache[req.lower()]
+    try:
+        d = ask_json(CLARIFY.format(req=req), None, temperature=0.4, max_tokens=400)
+        opts = [str(o).strip()[:90] for o in (d.get("options") or []) if str(o).strip()][:3]
+        out = {"specific": True} if d.get("specific", True) or len(opts) < 2 else \
+            {"specific": False, "question": str(d.get("question") or "What should the lesson focus on?")[:80], "options": opts}
+    except Exception as e:
+        print("clarify failed:", e, flush=True)
+        out = {"specific": True}
+    _clarify_cache[req.lower()] = out
+    return out
 
 
 @app.post("/generate")
