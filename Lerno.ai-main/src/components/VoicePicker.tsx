@@ -2,11 +2,25 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Pause, Play, X } from "lucide-react";
 import { TbMicrophone } from "react-icons/tb";
-import { API_URL, VOICES, VOICE_EVENT, getVoice, setVoice } from "@/lib/api";
+import { API_URL, VOICES, VOICE_ASK_EVENT, VOICE_CLOSED_EVENT, VOICE_EVENT, getVoice, setVoice } from "@/lib/api";
 
 /** Pill showing the narrator; opens a dialog with 2 female and 2 male voices, each with a short preview. */
-export default function VoicePicker({ className = "", label = false }: { className?: string; label?: boolean }) {
-  const [open, setOpen] = useState(false);
+export default function VoicePicker({ className = "", label = false, listen = false }: { className?: string; label?: boolean; listen?: boolean }) {
+  const [open, setOpenState] = useState(false);
+  const [first, setFirst] = useState(false);
+  const setOpen = (v: boolean) => {
+    setOpenState(v);
+    if (!v) {
+      setFirst(false);
+      window.dispatchEvent(new CustomEvent(VOICE_CLOSED_EVENT));
+    }
+  };
+  useEffect(() => {
+    if (!listen) return;
+    const on = () => { setFirst(true); setOpenState(true); };
+    window.addEventListener(VOICE_ASK_EVENT, on);
+    return () => window.removeEventListener(VOICE_ASK_EVENT, on);
+  }, [listen]);
   const [voice, setVoiceState] = useState(getVoice());
   const [playing, setPlaying] = useState<string | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
@@ -57,7 +71,7 @@ export default function VoicePicker({ className = "", label = false }: { classNa
         title="Narrator voice"
       >
         <TbMicrophone className="h-4 w-4" />
-        {label ? `Voice: ${current.name}` : current.name}
+        {label ? `Voice: ${current.name}` : <><span className="hidden sm:inline">Voice:&nbsp;</span>{current.name}</>}
       </button>
 
       <AnimatePresence>
@@ -75,8 +89,10 @@ export default function VoicePicker({ className = "", label = false }: { classNa
             >
               <div className="flex items-start justify-between">
                 <div>
-                  <h3 className="text-lg font-semibold">Choose your narrator</h3>
-                  <p className="mt-1 text-sm text-neutral-400">Used for new lessons and for playback. Tap play to hear each one.</p>
+                  <h3 className="text-lg font-semibold">{first ? "Pick a voice for your lesson" : "Choose your narrator"}</h3>
+                  <p className="mt-1 text-sm text-neutral-400">
+                    {first ? "Tap play to hear each one. You can change it anytime from the Voice button." : "Used for new lessons and for playback. Tap play to hear each one."}
+                  </p>
                 </div>
                 <button onClick={() => setOpen(false)} className="text-neutral-400 hover:text-white" aria-label="Close">
                   <X className="h-5 w-5" />

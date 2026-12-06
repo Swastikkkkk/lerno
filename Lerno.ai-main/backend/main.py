@@ -268,11 +268,17 @@ Rules:
 - Go beyond the textbook definition: cover how it works inside, operations, trade-offs, common mistakes.
 - (c) Every listed topic gets its own chapter, in order. Never drop or merge a topic, even if the list is long.
 - Keep each goal under 25 words so the plan stays compact.
+- Give every scene a "visual": the drawing that shows the real thing. Never a generic template when a real picture exists:
+  electricity, Ohm's law, current, resistors, bulbs, series/parallel -> circuit | trees, BST, heaps, tries, recursion -> tree |
+  arrays, strings, pointers, windows -> array | graphs, networks, BFS/DFS -> network | DP tables, matrices -> grid |
+  history, monuments, places, empires -> picture (the monument or place) and timeline (dates) | systems, people, real-world
+  processes -> icons | functions, motion, growth -> plot | numericals -> equation | algorithms, decisions, the roadmap -> flow.
+  Use at least 3 different visuals across a lesson; code only appears in the code scene's side panel.
 {budget}
 
 Return JSON only:
 {{"topic": "short name", "kind": "concept|coding|syllabus", "audience": "who this is for",
-  "chapters": [{{"title": "chapter name", "scenes": [{{"role": "explain", "title": "2 to 5 words", "goal": "exactly what this scene shows, with the concrete values to use"}}]}}]}}"""
+  "chapters": [{{"title": "chapter name", "scenes": [{{"role": "explain", "title": "2 to 5 words", "visual": "circuit", "goal": "exactly what this scene shows, with the concrete values to use"}}]}}]}}"""
 
 SCENES = """You write scenes for an animated lesson about "{topic}" (audience: {audience}).
 Full lesson outline, for continuity: {outline}
@@ -308,13 +314,36 @@ Return JSON only: {{"scenes": [{{
 }}]}}
 Beats: 7 to 12 per scene, one sentence each. Total steps per scene: up to 16. Aim for 45 to 90 seconds of narration.
 
-VISUALS (pick the one that teaches best; a real diagram beats bullets):
+VISUALS (use the scene's planned visual; draw the real thing, never a generic template when a real picture exists):
+- {{"kind":"circuit","parts":[{{"id":"b","type":"battery","label":"9 V"}},{{"id":"s","type":"switch"}},{{"id":"r","type":"resistor","label":"3 Ω"}},{{"id":"l","type":"bulb"}},{{"id":"a","type":"ammeter","label":"I = ?"}},{{"id":"v","type":"voltmeter","across":"r","label":"V = ?"}}]}}
+    REAL circuit diagrams for anything electrical (Ohm's law, current, resistance, power, series and parallel, Kirchhoff, capacitors, LEDs).
+    types: battery, ac, resistor, bulb, switch, ammeter, voltmeter, capacitor, diode, led, inductor, fuse, motor. Parts go round
+    the loop in order (max 6). Parallel: give parts "branch": 1, "branch": 2 ... (one column each). "across": a voltmeter across a part.
+    steps: {{"op":"close","target":"s"}} (current starts flowing, bulbs light) / {{"op":"open","target":"s"}} / {{"op":"flow","speed":1}} /
+    {{"op":"change","target":"a","text":"I = 3 A"}} (meter readings and values; add "speed": 0.5 to slow the current) /
+    {{"op":"speed","speed":2}} (more current, brighter bulb) / {{"op":"highlight","target":"r"}} / {{"op":"trace"}} (follow one charge round).
+    Pair it with a "vars" side panel for V, I, R when doing numbers.
+- {{"kind":"picture","subject":"Taj Mahal","style":"taj"}}  a drawn illustration of a real monument or place, for history,
+    geography and culture. styles: taj (Taj Mahal, Mughal tombs, mosques), pyramids, eiffel, greek (Parthenon, Greek/Roman temples),
+    castle, fort (Red Fort, Indian forts, palaces), colosseum, pagoda, hindu_temple (shikhara temples), stupa (Sanchi, Buddhist),
+    minar (Qutub Minar, towers), gate (India Gate, triumphal arches), bridge, skyline (cities).
+    Parts you can target: taj: plinth, building, dome, chhatris, minarets, garden | pyramids: great pyramid, khafre, menkaure, sun |
+    eiffel: base, first floor, second floor, top | greek: steps, columns, roof | castle: walls, towers, keep, gate |
+    fort: walls, towers, gate, domes | colosseum: tiers, arches, windows, ruins | pagoda: base, tiers, roofs, spire |
+    hindu_temple: platform, mandapa, shikhara, amalaka, door | stupa: platform, dome, harmika, chhatra, torana |
+    minar: tower, balconies, top | gate: base, arch, attic | bridge: deck, towers, cables.
+    steps: {{"op":"highlight","target":"dome"}} (the camera moves in) / {{"op":"label","target":"minarets","text":"4 minarets"}} (callout) /
+    {{"op":"build","target":"dome"}} (draw that part now, e.g. telling how it was built, in order).
+- {{"kind":"timeline","events":[{{"year":"1632","text":"Construction begins","icon":"building"}}]}}  dates in order (history, discoveries,
+    a person's life, versions), max 6, text max 5 words; {{"op":"highlight","target":"1632"}} reveals that event and moves the marker there.
 - {{"kind":"array","items":["2","7","11","15"]}}  ALWAYS use this for arrays, strings (one char per cell) and lists of numbers: cells with indices (two pointers, sliding window, binary search, prefix sums, sorting walkthroughs). Max 10 items.
 - {{"kind":"row","style":"boxes|nodes|circles","items":["A","B","C"],"arrows":true,"terminal":"null"}}
     nodes = linked-list nodes with a pointer cell (add "terminal":"null"); boxes with arrows = pipeline / process / timeline. Max 7 items, 12 chars each.
 - {{"kind":"stack","items":["top","...","bottom"]}}  stacks, layers, call stacks (items may start empty [] and fill with push)
 - {{"kind":"row","style":"boxes","items":[],"arrows":false}}  a queue (front first); fills with enqueue
-- {{"kind":"tree","items":[{{"id":"a","text":"8"}},{{"id":"b","text":"3","parent":"a"}}]}}  trees, heaps, BST, recursion trees (max 12 nodes)
+- {{"kind":"tree","items":[{{"id":"a","text":"8"}},{{"id":"b","text":"3","parent":"a","side":"left"}},{{"id":"c","text":"10","parent":"a","side":"right"}}]}}
+    the ACTUAL tree from the problem: BST, heap ("type":"heap"), binary tree, trie, recursion tree (max 15 nodes). Give "side" for
+    every child of a binary tree. Use the real values; draw the tree in the input example. add: {{"op":"add","text":"12","parent":"c","side":"left"}}
 - {{"kind":"network","items":[{{"id":"A","text":"A"}}],"edges":[["A","B"]],"arrows":false}}  graphs (max 8 nodes)
 - {{"kind":"grid","rows":[["1","1"],["1",""]],"row_labels":["0","1"],"col_labels":["0","1"]}}  matrices, DP tables, grids, boards (max 8x10, cells max 5 chars; use "" for empty)
 - {{"kind":"icons","items":[{{"id":"u","icon":"person","text":"Client"}},{{"id":"s","icon":"server","text":"Server"}}],"edges":[["u","s"]]}}
@@ -407,7 +436,10 @@ class Lesson(Scene):
 # ----------------------------------------------------------------------------- render
 HERE = Path(__file__).resolve().parent
 ENGINE = (HERE / "scene_engine.py").read_text(encoding="utf-8")
-KINDS = {"row", "stack", "tree", "cycle", "network", "plot", "bars", "equation", "compare", "bullets", "array", "grid", "icons", "flow"}
+KINDS = {"row", "stack", "tree", "cycle", "network", "plot", "bars", "equation", "compare", "bullets", "array", "grid", "icons", "flow",
+         "circuit", "picture", "timeline"}
+CIRCUIT_PARTS = {"battery", "cell", "source", "dc", "ac", "generator", "bulb", "lamp", "light", "switch", "key", "ammeter", "voltmeter",
+                 "galvanometer", "motor", "meter", "capacitor", "diode", "led", "inductor", "coil", "fuse", "resistor"}
 
 
 def render(code: str, out_path: Path, cls: str = "Lesson") -> tuple[bool, str]:
@@ -520,8 +552,14 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
     v = d.get("visual") if isinstance(d.get("visual"), dict) else {}
     kind = str(v.get("kind", "")).lower().strip()
     kind = {"list": "row", "array": "row", "linkedlist": "row", "linked_list": "row", "pipeline": "row",
-            "flow": "row", "timeline": "row", "graph": "network", "chart": "bars", "math": "equation",
-            "comparison": "compare", "text": "bullets"}.get(kind, kind)
+            "flow": "row", "graph": "network", "chart": "bars", "math": "equation",
+            "comparison": "compare", "text": "bullets", "circuit_diagram": "circuit", "electric_circuit": "circuit", "schematic": "circuit",
+            "illustration": "picture", "monument": "picture", "image": "picture", "drawing": "picture", "place": "picture",
+            "history": "timeline", "dates": "timeline", "binary_tree": "tree", "bst": "tree", "heap": "tree"}.get(kind, kind)
+    if kind == "flowchart":
+        kind = "flow"
+    if v.get("kind") == "flow" or kind == "flow":
+        kind = "flow"
     if kind not in KINDS:
         kind = "bullets"
     # a long chain of boxes (roadmaps, processes) reads better as a flowchart that snakes onto two rows
@@ -590,10 +628,10 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
             out["terminal"] = _short(v["terminal"], 8)
     elif kind in ("tree", "network"):
         items = []
-        for x in (v.get("items") or [])[:12 if kind == "tree" else 8]:
+        for x in (v.get("items") or [])[:15 if kind == "tree" else 8]:
             if isinstance(x, dict):
                 items.append({"id": _short(x.get("id") or x.get("text"), 20), "text": _short(x.get("text") or x.get("id"), 10),
-                              "parent": _short(x.get("parent"), 20) or None})
+                              "parent": _short(x.get("parent"), 20) or None, "side": _short(x.get("side"), 6)})
             elif x is not None:
                 items.append({"id": _short(x, 20), "text": _short(x, 10)})
         out["items"] = items or [{"id": "a", "text": title[:10]}]
@@ -601,7 +639,9 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
                         if isinstance(e, (list, tuple)) and len(e) >= 2][:12]
         if "arrows" in v:
             out["arrows"] = bool(v["arrows"])
-        out["style"] = str(v.get("style", "circles" if kind == "network" else "boxes")).lower()
+        out["style"] = str(v.get("style", "circles")).lower()
+        if kind == "tree" and v.get("type"):
+            out["type"] = _short(v.get("type"), 12)
     elif kind == "plot":
         fns = [{"expr": _short(f.get("expr"), 60), "label": _short(f.get("label") or f.get("expr"), 30)}
                for f in (v.get("functions") or []) if isinstance(f, dict) and f.get("expr")][:3]
@@ -635,6 +675,35 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
             kind, out = "bullets", {"kind": "bullets"}
     elif kind == "equation":
         out["lines"] = [_short(x, 80) for x in (v.get("lines") or []) if str(x).strip()][:5] or [title]
+    elif kind == "circuit":
+        parts = []
+        for i, x in enumerate((v.get("parts") or v.get("items") or [])[:10]):
+            x = x if isinstance(x, dict) else {"type": str(x)}
+            t = str(x.get("type") or x.get("kind") or "resistor").lower().strip()
+            t = t if t in CIRCUIT_PARTS else next((c for c in CIRCUIT_PARTS if c in t), "resistor")
+            q = {"id": _short(x.get("id") or f"{t}{i}", 16), "type": t, "label": _short(x.get("label") or x.get("value"), 14)}
+            if str(x.get("branch", "")).strip().isdigit():
+                q["branch"] = int(str(x["branch"]).strip())
+            if x.get("across"):
+                q["across"] = _short(x["across"], 16)
+            if x.get("closed"):
+                q["closed"] = True
+            parts.append(q)
+        out["parts"] = parts or [{"id": "b", "type": "battery", "label": ""}, {"id": "r", "type": "resistor", "label": "R"}]
+    elif kind == "picture":
+        out["subject"] = _short(v.get("subject") or title, 40)
+        out["style"] = _short(v.get("style"), 20)
+        if v.get("sky"):
+            out["sky"] = _short(v["sky"], 8)
+    elif kind == "timeline":
+        evs = []
+        for x in (v.get("events") or v.get("items") or [])[:6]:
+            if isinstance(x, dict):
+                evs.append({"year": _short(x.get("year") or x.get("date") or x.get("label"), 12), "text": _short(x.get("text") or x.get("event"), 40),
+                            "icon": _short(x.get("icon"), 20)})
+            elif x:
+                evs.append({"year": "", "text": _short(x, 40), "icon": ""})
+        out["events"] = evs or [{"year": "", "text": title[:40], "icon": ""}]
     elif kind == "compare":
         for side in ("left", "right"):
             c = v.get(side) if isinstance(v.get(side), dict) else {}
@@ -745,7 +814,8 @@ def render_scene(job_id: str, slot: int, spec: dict, narration: str):
 def write_chunk(job_id: str, key: str | None, plan: dict, chunk: list[tuple[int, dict]]):
     outline = "; ".join(f"{c.get('title')}: " + ", ".join(x.get("title", "") for x in c.get("scenes", []))
                         for c in plan.get("chapters", []))[:2500]
-    todo = "\n".join(f"{k + 1}. [{x.get('role', 'explain')}] {x.get('title', '')}: {x.get('goal', '')}" for k, (_, x) in enumerate(chunk))
+    todo = "\n".join(f"{k + 1}. [{x.get('role', 'explain')}] {x.get('title', '')} (visual: {x.get('visual') or 'best fit'}): {x.get('goal', '')}"
+                     for k, (_, x) in enumerate(chunk))
     prompt = SCENES.format(topic=plan.get("topic", ""), audience=plan.get("audience", "curious student"),
                            outline=outline, count=len(chunk), chapter=chunk[0][1].get("chapter", ""), todo=todo)
     got = []
@@ -767,7 +837,7 @@ def write_chunk(job_id: str, key: str | None, plan: dict, chunk: list[tuple[int,
         if thin and len(chunk) > 1:  # cut off by the output limit: write this one scene on its own
             one = SCENES.format(topic=plan.get("topic", ""), audience=plan.get("audience", "curious student"), outline=outline,
                                 count=1, chapter=plan_scene.get("chapter", ""),
-                                todo=f"1. [{plan_scene.get('role', 'explain')}] {plan_scene.get('title', '')}: {plan_scene.get('goal', '')}")
+                                todo=f"1. [{plan_scene.get('role', 'explain')}] {plan_scene.get('title', '')} (visual: {plan_scene.get('visual') or 'best fit'}): {plan_scene.get('goal', '')}")
             try:
                 again = [x for x in ask_json(one, key, max_tokens=4500).get("scenes", []) if isinstance(x, dict)]
                 if again:

@@ -5,7 +5,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { PlaceholdersAndVanishInput } from "./PlaceholdersAndVanishInput";
 import { SparklesCore } from "../ui/sparkles";
 import { useLocation, useNavigate } from "react-router-dom";
-import { startLesson, waitForFirstScene } from "@/lib/api";
+import { askVoice, startLesson, waitForFirstScene } from "@/lib/api";
 import VoicePicker from "./VoicePicker";
 import LanguagePicker from "./LanguagePicker";
 import { MultiStepLoader } from "@/ui/multi-step-loader";
@@ -51,6 +51,7 @@ export default function PlaceholdersAndVanishInputDemo() {
   const generate = async (text: string) => {
     if (!text.trim() || isLoading) return;
     setInputValue(text);
+    await askVoice();
     setIsLoading(true);
     setError("");
     setStage("Writing the lesson");
@@ -141,8 +142,8 @@ export default function PlaceholdersAndVanishInputDemo() {
         ))}
       </div>
       <p className="relative z-10 mt-2 text-xs text-white/40">{LENGTHS.find((o) => o.value === length)?.hint}</p>
-      <div className="chat-fade relative z-10 mt-4">
-        <VoicePicker label />
+      <div className="relative z-10 mt-4">
+        <VoicePicker label listen />
       </div>
 
       {error && !isLoading && (
