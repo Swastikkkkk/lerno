@@ -344,9 +344,10 @@ VISUALS (use the scene's planned visual; draw the real thing, never a generic te
 - {{"kind":"photo","source":"wiki","query":"Georg Ohm","caption":"Georg Simon Ohm","sub":"German physicist, 1789 to 1854","points":["Schoolteacher","1827: published his law"]}}
     a REAL photo or portrait from Wikipedia: people when they are introduced, real places, objects, artworks. query = the exact
     Wikipedia article name. caption = name card; sub = one line under it; points = up to 4 facts revealed with {{"op":"next"}}.
-- {{"kind":"photo","source":"ai","prompt":"Rama in golden armour on a chariot drawing a great bow, a glowing arrow flying at ten-headed Ravana, battlefield of Lanka at dusk","caption":"The final battle"}}
+- {{"kind":"photo","source":"ai","query":"Rama Ravana battle painting","prompt":"Rama in golden armour on a chariot drawing a great bow, a glowing arrow flying at ten-headed Ravana, battlefield of Lanka at dusk","caption":"The final battle"}}
     an AI-painted scene for stories, myths, epics, historical moments and settings. Describe characters, how they look, the
-    action, the place and the light in one detailed sentence. Never use "ai" for a real person's face.
+    action, the place and the light in one detailed sentence. Never use "ai" for a real person's face. Also give "query": a
+    Wikipedia search for a real painting of the same moment (e.g. "Rama Ravana battle painting"), used if the AI image fails.
     photo steps: {{"op":"zoom","x":0.6,"y":0.3,"amount":1.8}} (camera moves into that spot: x,y from 0 to 1, left/top first) /
     {{"op":"wide"}} (back out) / {{"op":"next"}} (next fact) / {{"op":"highlight","target":1}}.
 - {{"kind":"timeline","events":[{{"year":"1632","text":"Construction begins","icon":"building"}}]}}  dates in order (history, discoveries,
@@ -830,21 +831,40 @@ def wiki_image(query: str) -> tuple[str | None, str]:
     return None, ""
 
 
+_ai_lock = threading.Lock()
+_ai_last = [0.0]
+POLL_TOKEN = os.getenv("POLLINATIONS_TOKEN", "")
+
+
 def ai_image(prompt: str, seed: int = 7) -> tuple[str | None, str]:
-    """Free text-to-image (Pollinations, no key) for story scenes, objects and settings. Never used for real people."""
+    """Free text-to-image (Pollinations) for story scenes, objects and settings. Never used for real people.
+    The anonymous tier allows one request per ~15 s per server, so calls are queued and retried."""
     from urllib.parse import quote
     style = ", cinematic digital painting, dramatic lighting, rich detail, 16:9, no text, no watermark"
-    try:
-        url = f"https://image.pollinations.ai/prompt/{quote(prompt[:400] + style)}"
-        r = requests.get(url, params={"width": 1280, "height": 720, "nologo": "true", "seed": seed, "model": "flux"},
-                         headers=UA, timeout=90)
-        if r.status_code == 200 and r.headers.get("content-type", "").startswith("image"):
-            path = _save_image(r.content, url + str(seed))
+    url = f"https://image.pollinations.ai/prompt/{quote(prompt[:400] + style)}"
+    key = url + str(seed)
+    cached = IMG_DIR / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".jpg")
+    if cached.exists():
+        return str(cached), "AI illustration"
+    headers = dict(UA, **({"Authorization": f"Bearer {POLL_TOKEN}"} if POLL_TOKEN else {}))
+    for attempt in range(3):
+        with _ai_lock:
+            wait = 16 - (time.time() - _ai_last[0])
+            if wait > 0 and not POLL_TOKEN:
+                time.sleep(wait)
+            try:
+                r = requests.get(url, params={"width": 1280, "height": 720, "nologo": "true", "seed": seed, "model": "flux",
+                                              "referrer": "lerno-peach.vercel.app"}, headers=headers, timeout=120)
+            except Exception as e:
+                r = None
+                print("ai image failed:", e, flush=True)
+            _ai_last[0] = time.time()
+        if r is not None and r.status_code == 200 and r.headers.get("content-type", "").startswith("image"):
+            path = _save_image(r.content, key)
             if path:
                 return path, "AI illustration"
-        print("ai image http", r.status_code, flush=True)
-    except Exception as e:
-        print("ai image failed:", e, flush=True)
+        print("ai image http", getattr(r, "status_code", None), "attempt", attempt + 1, flush=True)
+        time.sleep(8 * (attempt + 1))
     return None, ""
 
 
