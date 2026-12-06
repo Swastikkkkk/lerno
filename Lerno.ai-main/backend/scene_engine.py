@@ -99,6 +99,8 @@ def tex(s, color=FG, size=48):
         s = s.replace(k, v)
     if not s:
         return txt(" ")
+    # plain English words (time, space, worst, ...) as upright text with spaces, not italic run-together letters
+    s = re.sub(r"(?<![\\a-zA-Z{])([A-Za-z]{3,})(?![a-zA-Z}(])", lambda m: m.group(1) if m.group(1) in ("log", "max", "min", "sin", "cos") else r"\text{ " + m.group(1) + " }", s)
     try:
         return MathTex(s, color=color, font_size=size)
     except Exception:  # LaTeX failed: show the text as written (Pango draws the unicode fine)
