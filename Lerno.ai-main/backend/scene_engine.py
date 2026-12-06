@@ -32,6 +32,29 @@ COLORS = {"accent": ACC, "blue": ACC, "yellow": HOT, "highlight": HOT, "good": G
 
 config.background_color = BG
 
+
+def _display_image_mobject(self, image_mobject, pixel_array):
+    """Manim 0.19's version builds an RGBA canvas from a float 2-D array, which new Pillow rejects. Same logic, valid canvas."""
+    from PIL import Image as _Image
+    from scipy.spatial.distance import pdist
+    ul, ur, dl, _ = self.points_to_pixel_coords(image_mobject, image_mobject.points)
+    right_vect, down_vect = ur - ul, dl - ul
+    center = ul + (right_vect + down_vect) / 2
+    sub = _Image.fromarray(np.ascontiguousarray(image_mobject.get_pixel_array(), dtype=np.uint8), mode="RGBA")
+    pw = max(int(pdist([ul, ur]).item()), 1)
+    ph = max(int(pdist([ul, dl]).item()), 1)
+    sub = sub.resize((pw, ph), resample=image_mobject.resampling_algorithm)
+    angle = -int(360 * angle_of_vector(right_vect) / TAU)
+    if angle:
+        sub = sub.rotate(angle, resample=image_mobject.resampling_algorithm, expand=1)
+    full = _Image.new("RGBA", (self.pixel_width, self.pixel_height), (0, 0, 0, 0))
+    nul = (center - np.array(sub.size) / 2).astype(int)
+    full.paste(sub, box=(int(nul[0]), int(nul[1]), int(nul[0]) + sub.size[0], int(nul[1]) + sub.size[1]))
+    self.overlay_PIL_image(pixel_array, full)
+
+
+Camera.display_image_mobject = _display_image_mobject
+
 # frame is 14.22 x 8 (y from -4 to 4)
 TITLE_Y = 3.38
 ZONE_TOP, ZONE_BOT = 2.72, -1.72     # diagram and its labels live here
@@ -3135,12 +3158,149 @@ class Timeline(Visual):
         self.sc.say(st.get("text"))
 
 
+# ----------------------------------------------------------------------------- photos (real images and AI art)
+class Photo(Visual):
+    """A real photo or painting, slid in with a slow push-in, a lower-third name card, facts beside it and camera zooms."""
+
+    def __init__(self, sc, spec):
+        super().__init__(sc, spec)
+        self.points = [clean(p, 40) for p in (spec.get("points") or []) if p][:4]
+        steps = [s for s in (globals().get("SPEC") or {}).get("steps", []) if isinstance(s, dict)]
+        self.reveal = any(str(s.get("op")) == "next" for s in steps)
+        self.shown = 0
+        self.pmobs = []
+
+    def build(self):
+        H = ZONE_TOP - ZONE_BOT + 0.15
+        img = ImageMobject(self.spec["path"])
+        side = bool(self.points)
+        maxw = (MAXW * 0.5) if side else (MAXW - 0.8)
+        img.scale_to_fit_height(H)
+        if img.width > maxw:
+            img.scale_to_fit_width(maxw)
+        cx = (ZX - MAXW / 2 + 0.3 + img.width / 2) if side else ZX
+        img.move_to([cx, (ZONE_TOP + ZONE_BOT) / 2, 0])
+        border = Rectangle(width=img.width, height=img.height, stroke_color=WHITE, stroke_width=2, stroke_opacity=0.35).move_to(img)
+        self.img, self.border = img, border
+        anims = [FadeIn(img, shift=LEFT * 0.6, scale=1.04), FadeIn(border)]
+        self.extra = []
+        cap = clean(self.spec.get("caption"), 40)
+        if cap:
+            name = txt(cap, 34, FG, weight=SEMIBOLD, n=40)
+            sub = txt(self.spec.get("sub"), 22, DIM, n=50) if self.spec.get("sub") else None
+            fit(name, w=min(img.width - 0.6, 6.0), h=0.48)
+            col = VGroup(name, sub).arrange(DOWN, aligned_edge=LEFT, buff=0.08) if sub else VGroup(name)
+            if sub:
+                fit(sub, w=name.width * 1.4 + 1, h=0.32)
+            bar = Rectangle(width=col.width + 0.7, height=col.height + 0.36, stroke_width=0).set_fill(BLACK, 0.72)
+            acc = Rectangle(width=0.08, height=bar.height, stroke_width=0).set_fill(ACC, 1).next_to(bar, LEFT, buff=0)
+            col.move_to(bar).align_to(bar, LEFT).shift(RIGHT * 0.3)
+            card = VGroup(bar, acc, col)
+            card.move_to(img.get_corner(DL) + np.array([card.width / 2 + 0.3, card.height / 2 + 0.3, 0]))
+            card.set_z_index(5)
+            self.card = card
+            self.extra.append(card)
+        credit = clean(self.spec.get("credit"), 70)
+        if credit:
+            cr = txt(credit, 14, WHITE, n=70).set_opacity(0.55)
+            fit(cr, w=img.width - 0.4, h=0.2)
+            cr.move_to(img.get_corner(DR) + np.array([-cr.width / 2 - 0.12, cr.height / 2 + 0.1, 0])).set_z_index(5)
+            self.extra.append(cr)
+        if side:
+            x0 = img.get_right()[0] + 0.5
+            room = ZX + MAXW / 2 - x0 - 0.2
+            y = ZONE_TOP - 0.5
+            for p in self.points:
+                dot = Dot(radius=0.07, color=ACC)
+                t = txt(p, 30, FG, n=40)
+                fit(t, w=room - 0.4, h=0.46)
+                row = VGroup(dot, t).arrange(RIGHT, buff=0.22)
+                row.move_to([x0 + row.width / 2, y, 0])
+                y -= 0.95
+                self.pmobs.append(row)
+            if not self.reveal:
+                anims.append(LaggedStart(*[FadeIn(r, shift=RIGHT * 0.2) for r in self.pmobs], lag_ratio=0.25))
+                self.shown = len(self.pmobs)
+        # slow push-in for the whole scene (Ken Burns), capped so the photo never leaves its zone
+        self.grow = [1.0]
+        c0 = img.get_center()
+
+        def drift(m, dt):
+            f = 1 + 0.003 * dt
+            if m is img:
+                if self.grow[0] * f > 1.07:
+                    return
+                self.grow[0] *= f
+            m.scale(f, about_point=c0)
+        img.add_updater(drift)
+        border.add_updater(lambda m, dt: m.become(Rectangle(width=img.width, height=img.height, stroke_color=WHITE,
+                                                            stroke_width=2, stroke_opacity=0.35).move_to(img)))
+        self.group = Group(img, border, *self.extra, *self.pmobs)
+        out = [Succession(*[AnimationGroup(*anims)])]
+        if self.extra:
+            out.append(Succession(Wait(0.5), AnimationGroup(*[FadeIn(e, shift=RIGHT * 0.4) for e in self.extra])))
+        return out
+
+    def obstacles(self):
+        return []
+
+    def focus_of(self, st):
+        return None
+
+    def op_next(self, st):
+        if self.shown < len(self.pmobs):
+            self.sc.play(FadeIn(self.pmobs[self.shown], shift=RIGHT * 0.2), run_time=0.6)
+            self.shown += 1
+
+    def op_highlight(self, st):
+        t = st.get("target")
+        i = as_int(t, None)
+        if i is not None and 0 <= i < len(self.pmobs):
+            while self.shown <= i:
+                self.op_next({})
+            self.sc.play(Indicate(self.pmobs[i], color=HOT, scale_factor=1.05), run_time=0.7)
+        elif hasattr(self, "card"):
+            self.sc.play(Indicate(self.card, color=HOT, scale_factor=1.03), run_time=0.7)
+
+    def op_zoom(self, st):
+        """Camera moves into part of the image: x, y from 0 (left/top) to 1 (right/bottom), amount 1.3 to 2.5."""
+        try:
+            fx = float(st.get("x", 0.5))
+            fy = float(st.get("y", 0.5))
+        except Exception:
+            fx, fy = 0.5, 0.5
+        z = max(1.2, min(2.5, float(st.get("amount", 1.7) or 1.7)))
+        img = self.img
+        p = img.get_corner(UL) + np.array([img.width * min(max(fx, 0), 1), -img.height * min(max(fy, 0), 1), 0])
+        W = config.frame_width / z
+        anims = [self.sc.camera.frame.animate.set(width=W).move_to(p)]
+        if not self.sc.zoomed:
+            anims += [FadeOut(h) for h in self.sc.heads] + [FadeOut(e) for e in self.extra]
+        if self.sc.note_mob is not None:
+            tgt = self.sc.note_mob.copy()
+            self.sc.note_place(tgt, center=p, H=config.frame_height / z)
+            anims.append(Transform(self.sc.note_mob, tgt))
+        self.sc.play(*anims, run_time=1.6, rate_func=smooth)
+        self.sc.zoomed = True
+
+    def op_wide(self, st):
+        was = self.sc.zoomed
+        self.sc.unfocus()
+        if was and self.extra:
+            self.sc.play(*[FadeIn(e) for e in self.extra], run_time=0.5)
+
+    op_unzoom = op_back = op_wide
+
+    def op_label(self, st):
+        self.sc.say(st.get("text"))
+
+
 PANEL_OPS = {"line", "put", "var", "set_var", "get", "del", "push", "pop"}
 
 
 KINDS = {"row": Nodes, "stack": Nodes, "cycle": Nodes, "tree": Nodes, "network": Nodes, "array": Array,
          "grid": Grid, "icons": Icons, "flow": Flow, "plot": Plot, "bars": Bars, "equation": Reveal, "compare": Reveal, "bullets": Reveal,
-         "circuit": Circuit, "picture": Picture, "timeline": Timeline}
+         "circuit": Circuit, "picture": Picture, "timeline": Timeline, "photo": Photo}
 
 
 # ----------------------------------------------------------------------------- the scene

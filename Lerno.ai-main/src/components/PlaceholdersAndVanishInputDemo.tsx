@@ -5,7 +5,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { PlaceholdersAndVanishInput } from "./PlaceholdersAndVanishInput";
 import { SparklesCore } from "../ui/sparkles";
 import { useLocation, useNavigate } from "react-router-dom";
-import { askVoice, startLesson, waitForFirstScene } from "@/lib/api";
+import { askVoice, clarifyPrompt, startLesson, waitForFirstScene } from "@/lib/api";
+import ClarifyDialog from "./ClarifyDialog";
 import VoicePicker from "./VoicePicker";
 import LanguagePicker from "./LanguagePicker";
 import { MultiStepLoader } from "@/ui/multi-step-loader";
@@ -48,12 +49,25 @@ export default function PlaceholdersAndVanishInputDemo() {
     setInputValue(e.target.value);
   };
 
+  const [clar, setClar] = useState<{ prompt: string; question?: string; options: string[] } | null>(null);
+  const pick = useRef<((t: string) => void) | null>(null);
+
   const generate = async (text: string) => {
     if (!text.trim() || isLoading) return;
     setInputValue(text);
     await askVoice();
     setIsLoading(true);
     setError("");
+    setStage("Understanding your request");
+    const c = await clarifyPrompt(text);
+    if (!c.specific && c.options?.length) {
+      text = await new Promise<string>((resolve) => {
+        pick.current = resolve;
+        setClar({ prompt: text, question: c.question, options: c.options || [] });
+      });
+      setClar(null);
+      setInputValue(text);
+    }
     setStage("Writing the lesson");
 
     try {
@@ -145,6 +159,14 @@ export default function PlaceholdersAndVanishInputDemo() {
       <div className="relative z-10 mt-4">
         <VoicePicker label listen />
       </div>
+
+      <ClarifyDialog
+        open={!!clar}
+        prompt={clar?.prompt || ""}
+        question={clar?.question}
+        options={clar?.options || []}
+        onPick={(t) => pick.current?.(t)}
+      />
 
       {error && !isLoading && (
         <p className="mt-6 text-sm text-red-300/90 max-w-md text-center">{error}</p>

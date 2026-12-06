@@ -52,6 +52,17 @@ export type Job = {
 export const mediaUrl = (path: string | null) => (path ? (/^https?:/.test(path) ? path : `${API_URL}${path}`) : null);
 
 /** Start a lesson. scenes = 0 lets the planner pick the length. */
+export type Clarify = { specific: boolean; question?: string; options?: string[] };
+/** Vague requests ("Taj Mahal", "Ramayana") come back with a question and 2-3 specific lesson ideas. */
+export async function clarifyPrompt(prompt: string): Promise<Clarify> {
+  try {
+    const { data } = await api.post<Clarify>("/clarify", { prompt }, { timeout: 20000 });
+    return data;
+  } catch {
+    return { specific: true };
+  }
+}
+
 export async function startLesson(prompt: string, scenes = 0): Promise<string> {
   const { data } = await api.post<{ job_id: string }>("/generate", { prompt, scenes, voice: getVoice() });
   return data.job_id;
