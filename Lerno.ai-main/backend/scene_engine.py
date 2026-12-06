@@ -299,6 +299,23 @@ class Visual:
     def mob_of(self, t):
         return None
 
+    def focus_of(self, st):
+        """The mobjects a step is about, for the camera to move toward (None: keep the wide shot)."""
+        raw = []
+        for k in ("target", "from", "to", "at"):
+            if st.get(k) is not None and not isinstance(st.get(k), list):
+                raw.append(st[k])
+        raw += [t for t in (st.get("targets") or []) if not isinstance(t, list)]
+        mobs = []
+        for t in raw[:6]:
+            try:
+                m = self.mob_of(self.find(t))
+            except Exception:
+                m = None
+            if m is not None:
+                mobs.append(m)
+        return VGroup(*mobs) if mobs else None
+
     def run(self, st):
         op = str(st.get("op", "")).lower()
         fn = getattr(self, "op_" + op, None)
@@ -1432,6 +1449,14 @@ class Grid(Visual):
     def obstacles(self):
         return [self.group] + self.extra
 
+    def focus_of(self, st):
+        ps = self.cells_of(st)
+        for k in ("from", "to"):
+            p = self.rc(st.get(k) or [])
+            if p:
+                ps.append(p)
+        return VGroup(*[self.cells[r][c] for r, c in ps[:8]]) if ps else None
+
     def rc(self, v):
         try:
             r, c = int(v[0]), int(v[1])
@@ -1806,6 +1831,9 @@ class Flow(Visual):
     def obstacles(self):
         return [self.group]
 
+    def mob_of(self, t):
+        return self.mobs.get(t) if t else None
+
     def paint(self, nid, color):
         m = self.mobs[nid]
         if color is None:
@@ -2020,8 +2048,95 @@ KINDS = {"row": Nodes, "stack": Nodes, "cycle": Nodes, "tree": Nodes, "network":
 
 
 # ----------------------------------------------------------------------------- the scene
-class Lesson(Scene):
+def vignette():
+    """Neutral vignette from stacked translucent black frames (no images: works on every Pillow)."""
+    g = VGroup()
+    fw, fh = config.frame_width, config.frame_height
+    for i in range(9):
+        r = Rectangle(width=fw * 1.3, height=fh * 1.3, stroke_color=BLACK, stroke_opacity=0.075,
+                      stroke_width=60 + i * 55, fill_opacity=0)
+        g.add(r)
+    g.set_z_index(-10)
+    return g
+
+
+ZOOM = 1.2   # gentle push-in while a step is being explained
+
+
+class Lesson(MovingCameraScene):
+    def frame_box(self):
+        f = self.camera.frame
+        return f.get_center(), f.width, f.height
+
+    def note_place(self, m, center=None, H=None):
+        """Notes keep the same place and size on screen whatever the camera does."""
+        c, _, h = self.frame_box()
+        c = c if center is None else center
+        h = h if H is None else H
+        k = h / config.frame_height
+        m.scale(k / getattr(m, "_k", 1.0))
+        m._k = k
+        m.move_to(np.array([c[0] + (ZX * k if abs(c[0]) < 1e-3 else 0), c[1] + NOTE_Y * k, 0]))
+        return m
+
+    def focus(self, mobs):
+        """Dolly in toward what the narration is about, but never crop the diagram, its labels or the note line."""
+        if mobs is None or self.no_camera:
+            return
+        parts = [m for m in self.vis.obstacles() if m is not None] + [l["mob"] for l in self.vis.labels]
+        if not parts:
+            return
+        whole = VGroup(*parts)
+        fw, fh = config.frame_width, config.frame_height
+        # the most we can zoom while the whole diagram (plus margin) stays on screen above the note band
+        z = min(ZOOM, (fw - 0.6) / max(whole.width + 0.6, 1e-3), (fh * 0.66) / max(whole.height + 0.4, 1e-3))
+        if z < 1.06:
+            return
+        W, H = fw / z, fh / z
+        c = whole.get_center() * 0.7 + mobs.get_center() * 0.3      # lean toward the subject
+        lo_x, hi_x = whole.get_right()[0] - W / 2 + 0.3, whole.get_left()[0] + W / 2 - 0.3
+        cx = float(np.clip(c[0], min(lo_x, hi_x), max(lo_x, hi_x)))
+        top_limit = whole.get_top()[1] + 0.3 - H / 2                   # top of the diagram stays in frame
+        cy = float(min(max(c[1], top_limit), ZONE_BOT + 0.25 * H))     # note band stays below the diagram
+        cx = float(np.clip(cx, -(fw - W) / 2, (fw - W) / 2))
+        cy = float(np.clip(cy, -(fh - H) / 2, (fh - H) / 2))
+        cur, w, _ = self.frame_box()
+        if abs(w - W) < 0.08 and np.linalg.norm(cur[:2] - np.array([cx, cy])) < 0.35:
+            self.glow(mobs)
+            return
+        anims = [self.camera.frame.animate.set(width=W).move_to(np.array([cx, cy, 0]))]
+        if not self.zoomed:
+            anims += [FadeOut(h) for h in self.heads]
+        if self.note_mob is not None:
+            tgt = self.note_mob.copy()
+            self.note_place(tgt, center=np.array([cx, cy, 0]), H=H)
+            anims.append(Transform(self.note_mob, tgt))
+        self.play(*anims, run_time=1.0, rate_func=smooth)
+        self.zoomed = True
+        self.glow(mobs)
+
+    def glow(self, mobs):
+        g = RoundedRectangle(width=mobs.width + 0.35, height=mobs.height + 0.35, corner_radius=0.18,
+                             stroke_color=WHITE, stroke_width=5, stroke_opacity=0.4).move_to(mobs)
+        self.play(FadeIn(g, scale=1.05), run_time=0.3)
+        self.play(FadeOut(g, scale=1.08), run_time=0.55)
+
+    def unfocus(self):
+        if not self.zoomed:
+            return
+        anims = [self.camera.frame.animate.set(width=config.frame_width).move_to(ORIGIN)]
+        anims += [FadeIn(h) for h in self.heads]
+        if self.note_mob is not None:
+            tgt = self.note_mob.copy()
+            self.note_place(tgt, center=ORIGIN, H=config.frame_height)
+            anims.append(Transform(self.note_mob, tgt))
+        self.play(*anims, run_time=0.9, rate_func=smooth)
+        self.zoomed = False
+
     def construct(self):
+        self.zoomed = False
+        self.vig = vignette()
+        self.add(self.vig)
         global MAXW, ZX
         spec = SPEC  # noqa: F821  (written by main.py)
         self.title = None
@@ -2070,7 +2185,13 @@ class Lesson(Scene):
         n = max(len(steps), 1)
         pause = max(0.35, min(3.0, (target - 3.0 - n * 1.1) / (n + 1)))
 
-        self.play(*[FadeIn(h, shift=DOWN * 0.1) for h in heads], run_time=0.6)
+        # opening: title writes on, a thin rule draws under it, kicker drops in
+        rule = Line(LEFT, RIGHT, color=WHITE, stroke_width=2, stroke_opacity=0.5)
+        rule.set_width(min(2.4, t.width * 0.35)).next_to(t, DOWN, buff=0.14)
+        self.heads = heads + [rule]
+        self.no_camera = bool(self.panel) or kind in ("bullets", "equation", "compare", "plot", "bars")
+        self.play(Write(t), *[FadeIn(h, shift=DOWN * 0.15) for h in heads[1:]], run_time=0.9)
+        self.play(Create(rule), run_time=0.4)
         if self.panel:
             self.play(*self.panel.build(), run_time=0.6)
         self.play(*intro, run_time=1.3)
@@ -2087,6 +2208,11 @@ class Lesson(Scene):
             try:
                 if self.panel and st.get("line") is not None and st.get("op") != "line":
                     self.panel.line(st["line"])
+                if st.get("op") not in PANEL_OPS:
+                    try:
+                        self.focus(self.vis.focus_of(st))
+                    except Exception as e:
+                        print("focus failed:", e)
                 if self.panel and st.get("op") in PANEL_OPS and not (
                         st.get("op") in ("push", "pop") and self.panel.kind != "stack" and hasattr(self.vis, "op_push")):
                     self.panel.run(st)
@@ -2096,10 +2222,14 @@ class Lesson(Scene):
                 print("step failed:", st, e)
             if not timed:
                 self.wait(pause)
+        self.unfocus()
         if spec.get("takeaway"):
             self.say(spec["takeaway"])
         left = target - self.renderer.time
-        self.wait(max(0.8, left))
+        self.wait(max(0.5, left - 0.7))
+        # ending: everything settles and fades to black, so autoplay cuts cleanly into the next scene
+        self.play(*[FadeOut(m) for m in self.mobjects if m is not self.vig],
+                  self.camera.frame.animate.scale(1.03), run_time=0.7)
 
     def say(self, text, as_tex=None):
         text = str(text or "").strip()
@@ -2109,6 +2239,9 @@ class Lesson(Scene):
         m = tex(text, size=42) if use_tex else txt(text, 30, FG, n=80)
         fit(m, w=MAXW - 0.4, h=0.5)
         m.move_to(np.array([ZX, NOTE_Y, 0]))
+        if getattr(self, "zoomed", False):
+            m._k = 1.0
+            self.note_place(m)
         if m.get_bottom()[1] < SAFE_BOT:
             m.shift(UP * (SAFE_BOT - m.get_bottom()[1]))
         if self.note_mob is not None:  # old note fully gone before the new one appears

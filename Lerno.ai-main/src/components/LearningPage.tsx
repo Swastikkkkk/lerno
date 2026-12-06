@@ -8,9 +8,10 @@ import { createLesson, getLesson, getSharedLesson, persistVideos, updateLesson }
 import { useAuth } from "@/lib/auth";
 import { Link } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { mediaUrl, speak, stopSpeaking, translate, getLang, getJob, isSceneReady, LANG_EVENT, type Scene } from "@/lib/api";
+import { mediaUrl, speak, stopSpeaking, translate, getLang, getJob, getVoice, isSceneReady, LANG_EVENT, VOICE_EVENT, type Scene } from "@/lib/api";
 import LanguagePicker from "./LanguagePicker";
 import ShareSheet from "./ShareSheet";
+import VoicePicker from "./VoicePicker";
 import { Share2 } from "lucide-react";
 import LessonPlayer from "./LessonPlayer";
 
@@ -65,6 +66,12 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
 
   const currentSlide = FetchData[currentSlideIndex] || FetchData[0];
   const [lang, setLangState] = useState(getLang());
+  const [voice, setVoiceState] = useState(getVoice());
+  useEffect(() => {
+    const on = (e: Event) => setVoiceState((e as CustomEvent<string>).detail);
+    window.addEventListener(VOICE_EVENT, on);
+    return () => window.removeEventListener(VOICE_EVENT, on);
+  }, []);
   useEffect(() => {
     const on = (e: Event) => setLangState((e as CustomEvent<string>).detail);
     window.addEventListener(LANG_EVENT, on);
@@ -75,7 +82,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
   const mc = currentSlide.assessment.multiple_choice;
   const [shown, setShown] = useState({ key: "", title: currentSlide.title, narration: currentSlide.narration, question: mc.question, choices: mc.choices });
   const ready = isSceneReady(currentSlide) || !live;
-  const slideKey = `${lang}|${currentSlideIndex}|${currentSlide.title}|${currentSlide.narration?.length || 0}|${ready}`;
+  const slideKey = `${lang}|${voice}|${currentSlideIndex}|${currentSlide.title}|${currentSlide.narration?.length || 0}|${ready}`;
   useEffect(() => {
     let live = true;
     const src = [currentSlide.title, currentSlide.narration, mc.question, ...mc.choices];
@@ -147,7 +154,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
     let audio: HTMLAudioElement | null = null;
     setNarration(null);
     if (shown.key === slideKey && shown.narration && ready) {
-      speak(shown.narration, signal, lang, currentSlide.audio_url).then((a) => {
+      speak(shown.narration, signal, lang, currentSlide.audio_url, currentSlide.voice).then((a) => {
         if (signal.cancelled) stopSpeaking(a);
         else { audio = a; setNarration(a); }
       });
@@ -212,6 +219,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
               <Share2 className="h-4 w-4" /> Share
             </button>
           )}
+          <VoicePicker />
           <LanguagePicker />
         </div>
       </div>
