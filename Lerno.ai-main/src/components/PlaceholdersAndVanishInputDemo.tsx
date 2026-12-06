@@ -6,6 +6,7 @@ import { PlaceholdersAndVanishInput } from "./PlaceholdersAndVanishInput";
 import { SparklesCore } from "../ui/sparkles";
 import { useLocation, useNavigate } from "react-router-dom";
 import { startLesson, waitForFirstScene } from "@/lib/api";
+import VoicePicker from "./VoicePicker";
 import LanguagePicker from "./LanguagePicker";
 import { MultiStepLoader } from "@/ui/multi-step-loader";
 gsap.registerPlugin(SplitText, useGSAP);
@@ -140,6 +141,9 @@ export default function PlaceholdersAndVanishInputDemo() {
         ))}
       </div>
       <p className="relative z-10 mt-2 text-xs text-white/40">{LENGTHS.find((o) => o.value === length)?.hint}</p>
+      <div className="chat-fade relative z-10 mt-4">
+        <VoicePicker label />
+      </div>
 
       {error && !isLoading && (
         <p className="mt-6 text-sm text-red-300/90 max-w-md text-center">{error}</p>

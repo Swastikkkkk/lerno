@@ -29,6 +29,7 @@ export type Scene = {
   narration: string;
   video_url: string | null;
   audio_url?: string | null;
+  voice?: string;
   chapter?: string;
   role?: string;
   status?: "writing" | "rendering" | "ready" | "failed";
@@ -52,7 +53,7 @@ export const mediaUrl = (path: string | null) => (path ? (/^https?:/.test(path) 
 
 /** Start a lesson. scenes = 0 lets the planner pick the length. */
 export async function startLesson(prompt: string, scenes = 0): Promise<string> {
-  const { data } = await api.post<{ job_id: string }>("/generate", { prompt, scenes });
+  const { data } = await api.post<{ job_id: string }>("/generate", { prompt, scenes, voice: getVoice() });
   return data.job_id;
 }
 
@@ -106,6 +107,27 @@ export const LANGS: Lang[] = [
   { code: "zh-CN", name: "Chinese", native: "中文" },
 ];
 const LANG_STORE = "lerno_lang";
+// ---- narration voice
+export const VOICES = [
+  { id: "priya", name: "Priya", gender: "Female", note: "Warm and clear" },
+  { id: "anisha", name: "Anisha", gender: "Female", note: "Bright and upbeat" },
+  { id: "nikhil", name: "Nikhil", gender: "Male", note: "Calm and steady" },
+  { id: "aarav", name: "Aarav", gender: "Male", note: "Friendly and energetic" },
+] as const;
+export const VOICE_EVENT = "xplainr:voice";
+export const getVoice = () => {
+  try {
+    const v = localStorage.getItem("xplainr:voice");
+    return VOICES.some((x) => x.id === v) ? (v as string) : "nikhil";
+  } catch {
+    return "nikhil";
+  }
+};
+export const setVoice = (id: string) => {
+  try { localStorage.setItem("xplainr:voice", id); } catch { /* private mode */ }
+  window.dispatchEvent(new CustomEvent(VOICE_EVENT, { detail: id }));
+};
+
 export const LANG_EVENT = "lerno:lang";
 export const getLang = () => {
   try { return localStorage.getItem(LANG_STORE) || "en-IN"; } catch { return "en-IN"; }
@@ -141,12 +163,13 @@ function browserVoice(text: string, lang: string) {
   window.speechSynthesis.speak(u);
 }
 
-export async function speak(text: string, signal: { cancelled: boolean }, lang = "en-IN", preset?: string | null): Promise<HTMLAudioElement | null> {
+export async function speak(text: string, signal: { cancelled: boolean }, lang = "en-IN", preset?: string | null, presetVoice?: string): Promise<HTMLAudioElement | null> {
   try {
-    // the scene's own narration (the exact audio its animation was timed to) when the language matches
-    const data = preset && lang === "en-IN"
+    const voice = getVoice();
+    // the scene's own narration (the exact audio its animation was timed to) when language and voice match
+    const data = preset && lang === "en-IN" && (presetVoice || "nikhil") === voice
       ? { audio_url: preset }
-      : (await api.post<{ audio_url: string }>("/tts", { text, lang }, { timeout: 45000 })).data;
+      : (await api.post<{ audio_url: string }>("/tts", { text, lang, voice }, { timeout: 45000 })).data;
     if (signal.cancelled) return null;
     const audio = new Audio(data.audio_url.startsWith("/") ? `${API_URL}${data.audio_url}` : data.audio_url);
     // the file couldn't load: read it with the browser voice instead of staying silent

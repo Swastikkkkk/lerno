@@ -46,6 +46,16 @@ NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
 MURF_KEY = (os.getenv("MURF_API_KEY") or "").strip().strip('"').strip("'") or None
 MURF_VOICE = os.getenv("MURF_VOICE", "en-IN-nikhil")
 MURF_MODEL = os.getenv("MURF_MODEL", "FALCON")
+# narration voices people can pick (English); anything else falls back to MURF_VOICE
+VOICES = {"nikhil": "en-IN-nikhil", "aarav": "en-IN-aarav", "priya": "en-IN-priya", "anisha": "en-IN-anisha"}
+
+
+def voice_id(voice: str | None, lang: str = "en-IN") -> str:
+    if lang == "en-IN" and voice in VOICES:
+        return VOICES[voice]
+    return LANGS.get(lang, LANGS["en-IN"])[2]
+
+
 # language code -> (English name, native name, Murf Falcon voice)
 LANGS = {
     "en-IN": ("English", "English", MURF_VOICE),
@@ -444,10 +454,10 @@ MURF_RATE = int(os.getenv("MURF_RATE", "-14"))   # a little slower than default:
 BEAT_GAP = 0.6                                    # seconds of silence between narration sentences
 
 
-def murf_file(text: str, lang: str = "en-IN") -> tuple[Path, str]:
+def murf_file(text: str, lang: str = "en-IN", voice_name: str | None = None) -> tuple[Path, str]:
     """Synthesize with Murf (cached on disk by voice + rate + text). Returns (path, public url)."""
     text = text.strip()[:2500]
-    voice = LANGS.get(lang, LANGS["en-IN"])[2]
+    voice = voice_id(voice_name, lang)
     name = hashlib.sha1(f"{voice}|{MURF_RATE}|{text}".encode()).hexdigest()[:16] + ".mp3"
     out = MEDIA / "tts" / name
     if not out.exists():
@@ -455,6 +465,9 @@ def murf_file(text: str, lang: str = "en-IN") -> tuple[Path, str]:
                           headers={"api-key": MURF_KEY, "Content-Type": "application/json"},
                           json={"text": text, "voiceId": voice, "model": MURF_MODEL, "format": "MP3", "rate": MURF_RATE},
                           timeout=90)
+        if r.status_code != 200 and voice != voice_id(None, lang):  # a voice Murf rejects: use the default one
+            print(f"murf voice {voice} failed ({r.status_code}), using default", flush=True)
+            return murf_file(text, lang, None)
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
         if "audio" not in r.headers.get("content-type", "") or not r.content:
@@ -464,15 +477,15 @@ def murf_file(text: str, lang: str = "en-IN") -> tuple[Path, str]:
     return out, f"/media/tts/{name}"
 
 
-def narration_audio(says: list[str]) -> tuple[float, list[float], str | None]:
+def narration_audio(says: list[str], voice: str | None = None) -> tuple[float, list[float], str | None]:
     """Voice each sentence separately and join them with short pauses, so the pace is calm and every animation step
     can start exactly when its sentence starts. Returns (total seconds, start time of each sentence, audio url)."""
     if MURF_KEY and says:
         try:
-            paths = [murf_file(t)[0] for t in says]
+            paths = [murf_file(t, "en-IN", voice)[0] for t in says]
             lens = [audio_seconds(p_) or 0 for p_ in paths]
             if all(lens):
-                name = hashlib.sha1(("|".join(says) + f"|{MURF_RATE}").encode()).hexdigest()[:16] + "-n.mp3"
+                name = hashlib.sha1(("|".join(says) + f"|{MURF_RATE}|{voice_id(voice)}").encode()).hexdigest()[:16] + "-n.mp3"
                 out = MEDIA / "tts" / name
                 if not out.exists():
                     inputs, parts = [], []
@@ -683,7 +696,9 @@ def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
     title = _short(d.get("title"), 48) or f"Part {slot + 1}"
     beats = beats_of(d)
     narration = " ".join(b["say"] for b in beats)
-    seconds, starts, audio_url = narration_audio([b["say"] for b in beats])
+    with jobs_lock:
+        voice = (jobs.get(job_id) or {}).get("voice")
+    seconds, starts, audio_url = narration_audio([b["say"] for b in beats], voice)
     choices = [str(c) for c in (d.get("choices") or [])][:4]
     if len(choices) < 2:
         choices = ["I understand this part", "I need to see it again"]
@@ -692,7 +707,7 @@ def write_scene(job_id: str, slot: int, d: dict) -> tuple[dict, dict]:
     spec["steps"] = timed_steps(beats, starts, seconds)
     spec["duration"] = round(seconds + 0.9, 2)
     info = {
-        "title": title, "narration": narration, "audio_url": audio_url,
+        "title": title, "narration": narration, "audio_url": audio_url, "voice": voice or "nikhil",
         "assessment": {"multiple_choice": {
             "question": d.get("question") or f"Did this explain {title.lower()}?",
             "choices": choices,
@@ -849,6 +864,7 @@ threading.Thread(target=sweep, daemon=True).start()
 class GenerateIn(BaseModel):
     prompt: str
     scenes: int = 0   # 0 = let the planner decide
+    voice: str = "nikhil"
 
 
 class ChatIn(BaseModel):
@@ -863,6 +879,7 @@ class ChatIn(BaseModel):
 class TtsIn(BaseModel):
     text: str
     lang: str = "en-IN"
+    voice: str | None = None
 
 
 class TranslateIn(BaseModel):
@@ -881,7 +898,8 @@ def generate(body: GenerateIn, x_gemini_key: str | None = Header(default=None)):
     if not req:
         raise HTTPException(400, "Tell me what you want to learn.")
     want = max(0, min(MAX_SCENES, int(body.scenes or 0)))
-    ck = f"{want}|{cache_key(req)}"
+    voice = body.voice if body.voice in VOICES else "nikhil"
+    ck = f"{want}|{voice}|{cache_key(req)}"
     with jobs_lock:
         prev = jobs.get(recent.get(ck, ""))
         if prev and prev["status"] == "done":
@@ -889,7 +907,7 @@ def generate(body: GenerateIn, x_gemini_key: str | None = Header(default=None)):
     job_id = uuid.uuid4().hex[:12]
     with jobs_lock:
         jobs[job_id] = {"id": job_id, "status": "queued", "stage": "Queued", "progress": 0.0,
-                        "prompt": req, "scenes": [], "done_scenes": 0, "created": time.time(), "cache": ck}
+                        "prompt": req, "scenes": [], "done_scenes": 0, "created": time.time(), "cache": ck, "voice": voice}
     pool.submit(run_job, job_id, req, x_gemini_key, want)
     return {"job_id": job_id}
 
@@ -966,7 +984,7 @@ def tts(body: TtsIn):
     if not MURF_KEY:
         raise HTTPException(503, "No TTS key, use the browser voice")
     try:
-        _, url = murf_file(body.text, body.lang)
+        _, url = murf_file(body.text, body.lang, body.voice)
         return {"audio_url": url}
     except Exception as e:
         print(f"murf failed: {e}", flush=True)
