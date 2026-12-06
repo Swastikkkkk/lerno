@@ -3247,8 +3247,38 @@ class Photo(Visual):
         self.shown, self.pmobs, self.extra = 0, [], []
 
     # ---------------------------------------------------------------- cinema
+    def make_clip(self, folder):
+        """A moving shot: frames of an AI video clip, played forward and back so it never freezes."""
+        from PIL import Image as _I
+        frames = sorted(_Path(folder).glob("*.jpg"))
+        img = ImageMobject(str(frames[0]))
+        img.scale_to_fit_width(config.frame_width * 1.02)
+        if img.height < config.frame_height * 1.02:
+            img.scale_to_fit_height(config.frame_height * 1.02)
+        img.set_z_index(-5)
+        st = {"t": 0.0, "i": 0}
+        n = len(frames)
+
+        def play(m, dt):
+            st["t"] += dt
+            j = int(st["t"] * 24) % (2 * n - 2)
+            j = j if j < n else 2 * n - 2 - j
+            if j != st["i"]:
+                st["i"] = j
+                try:
+                    m.pixel_array = np.array(_I.open(frames[j]).convert("RGBA"))
+                except Exception:
+                    pass
+        img.add_updater(play)
+        return img
+
     def make_shot(self, k):
         sh = self.shots[k]
+        if sh.get("clip") and _Path(sh["clip"]).exists():
+            try:
+                return self.make_clip(sh["clip"])
+            except Exception:
+                pass
         img = ImageMobject(cinema_image(sh["path"]))
         img.scale_to_fit_width(config.frame_width * 1.13)
         if img.height < config.frame_height * 1.13:
