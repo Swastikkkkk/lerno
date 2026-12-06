@@ -116,6 +116,22 @@ SUPERS = {"²": "^2", "³": "^3", "¹": "^1", "⁰": "^0", "⁴": "^4", "ⁿ": "
           "≤": r"\le ", "≥": r"\ge ", "≠": r"\ne ", "π": r"\pi ", "Δ": r"\Delta ", "θ": r"\theta ", "→": r"\to "}
 
 
+def wrap_words(s, n=28, lines=2):
+    """Break text into at most `lines` lines of about n characters instead of cutting it off."""
+    words, out, cur = str(s or "").split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > n and cur:
+            out.append(cur)
+            cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    if cur:
+        out.append(cur)
+    if len(out) > lines:
+        out = out[:lines - 1] + [" ".join(out[lines - 1:])]
+    return "\n".join(out) or " "
+
+
 def tex(s, color=FG, size=48):
     orig = s = str(s or "").strip().strip("$")
     for k, v in SUPERS.items():
@@ -1268,7 +1284,7 @@ class Reveal(Visual):
                 pts = []
                 for p in (c.get("points") or [])[:4]:
                     d = Dot(radius=0.06, color=ACC)
-                    pts.append(VGroup(d, txt(p, 30, FG, n=36)).arrange(RIGHT, buff=0.22))
+                    pts.append(VGroup(d, Text(wrap_words(clean(p, 64), 24), font=FONT, font_size=30, color=FG, line_spacing=0.85)).arrange(RIGHT, buff=0.22, aligned_edge=UP))
                 body = VGroup(head, *pts).arrange(DOWN, buff=0.4, aligned_edge=LEFT)
                 fit(body, w=cw - 0.9)
                 card = RoundedRectangle(width=cw, height=ZONE_TOP - ZONE_BOT - 0.2, corner_radius=0.24,
@@ -1299,7 +1315,7 @@ class Reveal(Visual):
         rows = []
         for p in s.get("points", [])[:4]:
             dot = Dot(radius=0.08, color=ACC)
-            t = txt(p, 36, FG, n=52)
+            t = Text(wrap_words(clean(p, 90), 38), font=FONT, font_size=36, color=FG, line_spacing=0.85)
             rows.append(VGroup(dot, t).arrange(RIGHT, buff=0.32))
         g = VGroup(*rows).arrange(DOWN, buff=0.6, aligned_edge=LEFT)
         fit(g, w=MAXW - 1, h=zone_h - 0.2)
@@ -3159,84 +3175,209 @@ class Timeline(Visual):
 
 
 # ----------------------------------------------------------------------------- photos (real images and AI art)
+def cinema_image(path, W=1920, H=1080):
+    """Fill a 16:9 frame: crop wide images, put tall ones on a blurred, darkened copy of themselves."""
+    import hashlib as _h
+    from PIL import Image as _I, ImageEnhance, ImageFilter
+    d = _Path("/tmp/xplainr-cine")
+    d.mkdir(parents=True, exist_ok=True)
+    out = d / (_h.sha1(f"{path}|{W}|{H}".encode()).hexdigest()[:16] + ".jpg")
+    if out.exists():
+        return str(out)
+    im = _I.open(path).convert("RGB")
+    ar, box = im.width / im.height, W / H
+    if ar >= box * 0.82:
+        k = max(W / im.width, H / im.height)
+        im2 = im.resize((max(W, int(im.width * k + 1)), max(H, int(im.height * k + 1))), _I.LANCZOS)
+        x, y = (im2.width - W) // 2, (im2.height - H) // 2
+        canvas = im2.crop((x, y, x + W, y + H))
+    else:
+        k = max(W / im.width, H / im.height)
+        bg = im.resize((int(im.width * k + 1), int(im.height * k + 1)), _I.LANCZOS)
+        x, y = (bg.width - W) // 2, (bg.height - H) // 2
+        bg = bg.crop((x, y, x + W, y + H)).filter(ImageFilter.GaussianBlur(40))
+        canvas = ImageEnhance.Brightness(bg).enhance(0.4)
+        k2 = H / im.height
+        fg = im.resize((int(im.width * k2), H), _I.LANCZOS)
+        canvas.paste(fg, ((W - fg.width) // 2, 0))
+    tmp = out.with_suffix(f".{_os.getpid()}.tmp.jpg")
+    canvas.save(tmp, "JPEG", quality=92)
+    _os.replace(tmp, out)
+    return str(out)
+
+
+def shade(top=True, h=2.3, alpha=0.62, n=28):
+    """A soft dark band at the top or bottom so text stays readable over a photo."""
+    fw = config.frame_width
+    g = VGroup()
+    for i in range(n):
+        hh = h * (1 - i / n)
+        r = Rectangle(width=fw * 1.3, height=hh, stroke_width=0).set_fill(BLACK, alpha / n * 1.6)
+        r.move_to([0, (config.frame_height / 2 - hh / 2) if top else (-config.frame_height / 2 + hh / 2), 0])
+        g.add(r)
+    return g
+
+
+MOVES = ["push", "pan_r", "pull", "pan_l"]
+
+
 class Photo(Visual):
-    """A real photo or painting, slid in with a slow push-in, a lower-third name card, facts beside it and camera zooms."""
+    """Real photos and AI-painted moments. Several shots: full-screen documentary style with a slow, different camera
+    drift on each shot, crossfades and a lower-third name card. One shot with facts: portrait beside the facts."""
 
     def __init__(self, sc, spec):
         super().__init__(sc, spec)
-        self.points = [clean(p, 40) for p in (spec.get("points") or []) if p][:4]
-        steps = [s for s in (globals().get("SPEC") or {}).get("steps", []) if isinstance(s, dict)]
+        self.shots = [s for s in (spec.get("shots") or []) if s.get("path")]
+        if not self.shots and spec.get("path"):
+            self.shots = [{"path": spec["path"], "credit": spec.get("credit", ""), "caption": spec.get("caption", ""), "sub": spec.get("sub", "")}]
+        self.points = [p for p in (spec.get("points") or []) if p][:4]
+        self.portrait = len(self.shots) == 1 and bool(self.points)
+        S = globals().get("SPEC") or {}
+        steps = [s for s in S.get("steps", []) if isinstance(s, dict)]
         self.reveal = any(str(s.get("op")) == "next" for s in steps)
-        self.shown = 0
-        self.pmobs = []
+        # no shot changes asked for: spread the shots evenly over the scene
+        if not self.portrait and len(self.shots) > 1 and not any(str(s.get("op")) == "shot" for s in steps):
+            D = float(S.get("duration", 20))
+            extra = [{"op": "shot", "target": k, "at": round(1.2 + k * (D - 2.5) / len(self.shots), 2)} for k in range(1, len(self.shots))]
+            if all(isinstance(s.get("at"), (int, float)) for s in steps):
+                S["steps"] = sorted(steps + extra, key=lambda s: s["at"])
+            else:
+                S["steps"] = steps + extra
+        self.cur, self.img, self.card, self.credit_m = 0, None, None, None
+        self.shown, self.pmobs, self.extra = 0, [], []
 
-    def build(self):
-        H = ZONE_TOP - ZONE_BOT + 0.15
-        img = ImageMobject(self.spec["path"])
-        side = bool(self.points)
-        maxw = (MAXW * 0.5) if side else (MAXW - 0.8)
-        img.scale_to_fit_height(H)
-        if img.width > maxw:
-            img.scale_to_fit_width(maxw)
-        cx = (ZX - MAXW / 2 + 0.3 + img.width / 2) if side else ZX
-        img.move_to([cx, (ZONE_TOP + ZONE_BOT) / 2, 0])
-        border = Rectangle(width=img.width, height=img.height, stroke_color=WHITE, stroke_width=2, stroke_opacity=0.35).move_to(img)
-        self.img, self.border = img, border
-        anims = [FadeIn(img, shift=LEFT * 0.6, scale=1.04), FadeIn(border)]
-        self.extra = []
-        cap = clean(self.spec.get("caption"), 40)
-        if cap:
-            name = txt(cap, 34, FG, weight=SEMIBOLD, n=40)
-            sub = txt(self.spec.get("sub"), 22, DIM, n=50) if self.spec.get("sub") else None
-            fit(name, w=min(img.width - 0.6, 6.0), h=0.48)
-            col = VGroup(name, sub).arrange(DOWN, aligned_edge=LEFT, buff=0.08) if sub else VGroup(name)
-            if sub:
-                fit(sub, w=name.width * 1.4 + 1, h=0.32)
-            bar = Rectangle(width=col.width + 0.7, height=col.height + 0.36, stroke_width=0).set_fill(BLACK, 0.72)
-            acc = Rectangle(width=0.08, height=bar.height, stroke_width=0).set_fill(ACC, 1).next_to(bar, LEFT, buff=0)
-            col.move_to(bar).align_to(bar, LEFT).shift(RIGHT * 0.3)
-            card = VGroup(bar, acc, col)
-            card.move_to(img.get_corner(DL) + np.array([card.width / 2 + 0.3, card.height / 2 + 0.3, 0]))
-            card.set_z_index(5)
-            self.card = card
-            self.extra.append(card)
-        credit = clean(self.spec.get("credit"), 70)
-        if credit:
-            cr = txt(credit, 14, WHITE, n=70).set_opacity(0.55)
-            fit(cr, w=img.width - 0.4, h=0.2)
-            cr.move_to(img.get_corner(DR) + np.array([-cr.width / 2 - 0.12, cr.height / 2 + 0.1, 0])).set_z_index(5)
-            self.extra.append(cr)
-        if side:
-            x0 = img.get_right()[0] + 0.5
-            room = ZX + MAXW / 2 - x0 - 0.2
-            y = ZONE_TOP - 0.5
-            for p in self.points:
-                dot = Dot(radius=0.07, color=ACC)
-                t = txt(p, 30, FG, n=40)
-                fit(t, w=room - 0.4, h=0.46)
-                row = VGroup(dot, t).arrange(RIGHT, buff=0.22)
-                row.move_to([x0 + row.width / 2, y, 0])
-                y -= 0.95
-                self.pmobs.append(row)
-            if not self.reveal:
-                anims.append(LaggedStart(*[FadeIn(r, shift=RIGHT * 0.2) for r in self.pmobs], lag_ratio=0.25))
-                self.shown = len(self.pmobs)
-        # slow push-in for the whole scene (Ken Burns), capped so the photo never leaves its zone
-        self.grow = [1.0]
-        c0 = img.get_center()
+    # ---------------------------------------------------------------- cinema
+    def make_shot(self, k):
+        sh = self.shots[k]
+        img = ImageMobject(cinema_image(sh["path"]))
+        img.scale_to_fit_width(config.frame_width * 1.13)
+        if img.height < config.frame_height * 1.13:
+            img.scale_to_fit_height(config.frame_height * 1.13)
+        move = MOVES[k % len(MOVES)]
+        margin = (img.width - config.frame_width) / 2
+        st = {"t": 0.0}
+        if move == "pull":
+            img.scale(1.08)
+        elif move == "pan_r":
+            img.shift(RIGHT * margin * 0.9)
+        elif move == "pan_l":
+            img.shift(LEFT * margin * 0.9)
+        img.set_z_index(-5)
 
         def drift(m, dt):
-            f = 1 + 0.003 * dt
-            if m is img:
-                if self.grow[0] * f > 1.07:
-                    return
-                self.grow[0] *= f
-            m.scale(f, about_point=c0)
+            st["t"] += dt
+            if st["t"] > 30:
+                return
+            if move == "push":
+                m.scale(1 + 0.004 * dt)
+            elif move == "pull":
+                if m.width > config.frame_width * 1.14:
+                    m.scale(1 - 0.004 * dt)
+            elif move == "pan_r":
+                if m.get_center()[0] > -margin * 0.85:
+                    m.shift(LEFT * 0.09 * dt)
+            elif move == "pan_l":
+                if m.get_center()[0] < margin * 0.85:
+                    m.shift(RIGHT * 0.09 * dt)
         img.add_updater(drift)
-        border.add_updater(lambda m, dt: m.become(Rectangle(width=img.width, height=img.height, stroke_color=WHITE,
-                                                            stroke_width=2, stroke_opacity=0.35).move_to(img)))
-        self.group = Group(img, border, *self.extra, *self.pmobs)
-        out = [Succession(*[AnimationGroup(*anims)])]
+        return img
+
+    def make_card(self, k):
+        sh = self.shots[k]
+        cap = clean(sh.get("caption"), 40)
+        out = []
+        if cap:
+            name = txt(cap, 34, FG, weight=SEMIBOLD, n=40)
+            fit(name, w=6.5, h=0.5)
+            col = VGroup(name)
+            if sh.get("sub"):
+                sub = txt(sh["sub"], 22, "#D1D1D6", n=50)
+                fit(sub, w=6.5, h=0.32)
+                col = VGroup(name, sub).arrange(DOWN, aligned_edge=LEFT, buff=0.08)
+            acc = Rectangle(width=0.07, height=col.height + 0.12, stroke_width=0).set_fill(ACC, 1)
+            card = VGroup(acc, col).arrange(RIGHT, buff=0.22, aligned_edge=UP)
+            card.move_to([-config.frame_width / 2 + 0.6 + card.width / 2, NOTE_Y + 0.95, 0]).set_z_index(6)
+            out.append(card)
+        cr = clean(sh.get("credit"), 70)
+        if cr:
+            c = txt(cr, 14, WHITE, n=70).set_opacity(0.5)
+            fit(c, w=5, h=0.2)
+            c.move_to([config.frame_width / 2 - 0.25 - c.width / 2, -config.frame_height / 2 + 0.22, 0]).set_z_index(6)
+            out.append(c)
+        return VGroup(*out) if out else None
+
+    def build(self):
+        if self.portrait:
+            return self.build_portrait()
+        self.sc.vig.set_z_index(2)
+        self.top, self.bot = shade(True, 2.0, 0.7).set_z_index(3), shade(False, 2.6, 0.8).set_z_index(3)
+        self.img = self.make_shot(0)
+        self.card = self.make_card(0)
+        anims = [FadeIn(self.img, scale=1.04, run_time=1.6), FadeIn(self.top), FadeIn(self.bot)]
+        out = [AnimationGroup(*anims)]
+        if self.card is not None:
+            out.append(Succession(Wait(0.8), FadeIn(self.card, shift=RIGHT * 0.3)))
+        return out
+
+    def op_shot(self, st):
+        if self.portrait:
+            return
+        k = as_int(st.get("target"), self.cur + 1)
+        if k is None or k == self.cur or not (0 <= k < len(self.shots)):
+            return
+        new = self.make_shot(k)
+        new.set_z_index(-4)
+        card = self.make_card(k)
+        anims = [FadeIn(new, run_time=1.2)]
+        if self.card is not None:
+            anims.append(FadeOut(self.card, run_time=0.5))
+        if self.cur == 0 and self.sc.heads:  # the title has done its job once the story moves on
+            anims += [FadeOut(h, run_time=0.8) for h in self.sc.heads]
+            self.sc.heads = []
+        self.sc.play(*anims)
+        old = self.img
+        old.clear_updaters()
+        self.sc.remove(old)
+        new.set_z_index(-5)
+        self.img, self.cur, self.card = new, k, card
+        if card is not None:
+            self.sc.play(FadeIn(card, shift=RIGHT * 0.3), run_time=0.6)
+
+    op_next_shot = op_cut = op_shot
+
+    # ---------------------------------------------------------------- portrait + facts
+    def build_portrait(self):
+        sh = self.shots[0]
+        H = ZONE_TOP - ZONE_BOT + 0.15
+        img = ImageMobject(sh["path"])
+        img.scale_to_fit_height(H)
+        if img.width > MAXW * 0.5:
+            img.scale_to_fit_width(MAXW * 0.5)
+        img.move_to([ZX - MAXW / 2 + 0.3 + img.width / 2, (ZONE_TOP + ZONE_BOT) / 2, 0])
+        border = Rectangle(width=img.width, height=img.height, stroke_color=WHITE, stroke_width=2, stroke_opacity=0.35).move_to(img)
+        self.img = img
+        card = self.make_card(0)
+        if card is not None:
+            card.move_to(img.get_corner(DL) + np.array([card.width / 2 + 0.25, card.height / 2 + 0.25, 0]))
+            self.extra = [card]
+        x0 = img.get_right()[0] + 0.6
+        room = ZX + MAXW / 2 - x0 - 0.2
+        rows = []
+        for p in self.points:
+            t = Text(wrap_words(p, 30), font=FONT, font_size=30, color=FG, line_spacing=0.85)
+            fit(t, w=room - 0.4, h=0.95)
+            row = VGroup(Dot(radius=0.07, color=ACC), t).arrange(RIGHT, buff=0.22, aligned_edge=UP)
+            rows.append(row)
+        if rows:
+            col = VGroup(*rows).arrange(DOWN, buff=0.38, aligned_edge=LEFT)
+            fit(col, w=room, h=H)
+            col.move_to([x0 + col.width / 2, img.get_center()[1], 0])
+        self.pmobs = rows
+        anims = [FadeIn(img, shift=LEFT * 0.6, scale=1.04), FadeIn(border)]
+        if not self.reveal:
+            anims.append(LaggedStart(*[FadeIn(r, shift=RIGHT * 0.2) for r in rows], lag_ratio=0.25))
+            self.shown = len(rows)
+        out = [AnimationGroup(*anims)]
         if self.extra:
             out.append(Succession(Wait(0.5), AnimationGroup(*[FadeIn(e, shift=RIGHT * 0.4) for e in self.extra])))
         return out
@@ -3248,32 +3389,32 @@ class Photo(Visual):
         return None
 
     def op_next(self, st):
-        if self.shown < len(self.pmobs):
+        if self.portrait and self.shown < len(self.pmobs):
             self.sc.play(FadeIn(self.pmobs[self.shown], shift=RIGHT * 0.2), run_time=0.6)
             self.shown += 1
+        elif not self.portrait:
+            self.op_shot({"target": self.cur + 1})
 
     def op_highlight(self, st):
-        t = st.get("target")
-        i = as_int(t, None)
-        if i is not None and 0 <= i < len(self.pmobs):
+        i = as_int(st.get("target"), None)
+        if self.portrait and i is not None and 0 <= i < len(self.pmobs):
             while self.shown <= i:
                 self.op_next({})
             self.sc.play(Indicate(self.pmobs[i], color=HOT, scale_factor=1.05), run_time=0.7)
-        elif hasattr(self, "card"):
-            self.sc.play(Indicate(self.card, color=HOT, scale_factor=1.03), run_time=0.7)
+        elif not self.portrait and i is not None:
+            self.op_shot({"target": i})
 
     def op_zoom(self, st):
-        """Camera moves into part of the image: x, y from 0 (left/top) to 1 (right/bottom), amount 1.3 to 2.5."""
+        if not self.portrait:
+            return
         try:
-            fx = float(st.get("x", 0.5))
-            fy = float(st.get("y", 0.5))
+            fx, fy = float(st.get("x", 0.5)), float(st.get("y", 0.5))
         except Exception:
             fx, fy = 0.5, 0.5
         z = max(1.2, min(2.5, float(st.get("amount", 1.7) or 1.7)))
         img = self.img
         p = img.get_corner(UL) + np.array([img.width * min(max(fx, 0), 1), -img.height * min(max(fy, 0), 1), 0])
-        W = config.frame_width / z
-        anims = [self.sc.camera.frame.animate.set(width=W).move_to(p)]
+        anims = [self.sc.camera.frame.animate.set(width=config.frame_width / z).move_to(p)]
         if not self.sc.zoomed:
             anims += [FadeOut(h) for h in self.sc.heads] + [FadeOut(e) for e in self.extra]
         if self.sc.note_mob is not None:
@@ -3293,7 +3434,6 @@ class Photo(Visual):
 
     def op_label(self, st):
         self.sc.say(st.get("text"))
-
 
 PANEL_OPS = {"line", "put", "var", "set_var", "get", "del", "push", "pop"}
 
@@ -3445,12 +3585,18 @@ class Lesson(MovingCameraScene):
         rule = Line(LEFT, RIGHT, color=WHITE, stroke_width=2, stroke_opacity=0.5)
         rule.set_width(min(2.4, t.width * 0.35)).next_to(t, DOWN, buff=0.14)
         self.heads = heads + [rule]
+        for h in self.heads:
+            h.set_z_index(7)
         self.no_camera = bool(self.panel) or kind in ("bullets", "equation", "compare", "plot", "bars")
-        self.play(Write(t), *[FadeIn(h, shift=DOWN * 0.15) for h in heads[1:]], run_time=0.9)
-        self.play(Create(rule), run_time=0.4)
-        if self.panel:
-            self.play(*self.panel.build(), run_time=0.6)
-        self.play(*intro, run_time=1.3)
+        if getattr(self.vis, "img", None) is not None and kind == "photo" and not self.vis.portrait:
+            # documentary: the first picture arrives with the title, no black opening
+            self.play(*intro, Write(t), *[FadeIn(h, shift=DOWN * 0.15) for h in heads[1:]], Create(rule), run_time=1.6)
+        else:
+            self.play(Write(t), *[FadeIn(h, shift=DOWN * 0.15) for h in heads[1:]], run_time=0.9)
+            self.play(Create(rule), run_time=0.4)
+            if self.panel:
+                self.play(*self.panel.build(), run_time=0.6)
+            self.play(*intro, run_time=1.3)
         if not timed:
             self.wait(pause)
         for st in steps:
@@ -3503,4 +3649,5 @@ class Lesson(MovingCameraScene):
         if self.note_mob is not None:  # old note fully gone before the new one appears
             self.play(FadeOut(self.note_mob), run_time=0.25)
         self.note_mob = m
+        m.set_z_index(7)
         self.play(FadeIn(m, shift=UP * 0.1), run_time=0.4)
