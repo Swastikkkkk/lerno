@@ -1,4 +1,4 @@
-"""ExplAInr backend.
+"""Xplainr backend.
 
 POST /generate {prompt, scenes}  -> {job_id}      scenes = 0 lets the planner pick (up to 45 for a syllabus)
 GET  /jobs/{job_id}              -> status, stage, progress, scenes (each gets video_url as soon as it renders)
@@ -43,6 +43,9 @@ FREE_TOKEN = os.getenv("POLLINATIONS_TOKEN")  # optional, raises rate limits
 NVIDIA_KEY = os.getenv("NVIDIA_API_KEY")  # free key from build.nvidia.com; used for every visitor when set
 NVIDIA_URL = os.getenv("NVIDIA_URL", "https://integrate.api.nvidia.com/v1/chat/completions")
 NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
+# tried in order when the main model is down (NVIDIA takes hosted models offline without notice)
+NVIDIA_BACKUPS = [m.strip() for m in os.getenv(
+    "NVIDIA_BACKUP_MODELS", "nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3.5-lightning-30b-a3b").split(",") if m.strip()]
 MURF_KEY = (os.getenv("MURF_API_KEY") or "").strip().strip('"').strip("'") or None
 MURF_VOICE = os.getenv("MURF_VOICE", "en-IN-nikhil")
 MURF_MODEL = os.getenv("MURF_MODEL", "FALCON")
@@ -116,7 +119,7 @@ jobs: dict[str, dict] = {}
 recent: dict[str, str] = {}  # same request again -> reuse the finished lesson while its videos still exist
 jobs_lock = threading.Lock()
 
-app = FastAPI(title="ExplAInr")
+app = FastAPI(title="Xplainr")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.mount("/media", StaticFiles(directory=str(MEDIA)), name="media")
 
@@ -139,7 +142,7 @@ def ask_free(prompt: str, as_json: bool, temperature: float, max_tokens: int = 4
             with free_slots:
                 r = requests.post(FREE_URL, json=body, headers=headers, timeout=150)
             if r.status_code == 402:
-                raise FreeQuota("ExplAInr is busy right now. Try again in a minute.")
+                raise FreeQuota("Xplainr is busy right now. Try again in a minute.")
             if r.status_code in (400, 429) or r.status_code >= 500:
                 raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
             r.raise_for_status()
@@ -153,23 +156,41 @@ def ask_free(prompt: str, as_json: bool, temperature: float, max_tokens: int = 4
     raise RuntimeError(f"Free model failed: {last}")
 
 
+_model_down: dict[str, float] = {}  # model -> time until which it is skipped
+
+
 def ask_nvidia(prompt: str, as_json: bool, temperature: float, max_tokens: int = 4096) -> str:
-    """NVIDIA's free API (Nemotron). OpenAI-compatible; thinking off so the answer comes back fast."""
+    """NVIDIA's free API (Nemotron). OpenAI-compatible; thinking off so the answer comes back fast.
+    A model that is down or overloaded is skipped for ten minutes and the next Nemotron model answers instead."""
     msgs = [{"role": "user", "content": prompt + ("\n\nReply with only the JSON object." if as_json else "")}]
-    body = {"model": NVIDIA_MODEL, "messages": msgs, "temperature": temperature,
-            "max_tokens": max(max_tokens, 6000) + 2000, "chat_template_kwargs": {"enable_thinking": False}}
+    models = list(dict.fromkeys([NVIDIA_MODEL, *NVIDIA_BACKUPS]))
+    up = [m for m in models if _model_down.get(m, 0) <= time.time()] or models
     last = None
-    for attempt in range(3):
-        try:
-            r = requests.post(NVIDIA_URL, json=body, headers={"Authorization": f"Bearer {NVIDIA_KEY}"}, timeout=180)
-            if r.status_code == 429 or r.status_code >= 500:
-                raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
-            r.raise_for_status()
-            return (r.json()["choices"][0]["message"].get("content") or "").strip()
-        except Exception as e:
-            last = e
-            print(f"nvidia attempt {attempt + 1} failed: {e}", flush=True)
-            time.sleep(5 * (attempt + 1))
+    for model in up:
+        body = {"model": model, "messages": msgs, "temperature": temperature,
+                "max_tokens": min(max(max_tokens, 6000) + 2000, 32768), "chat_template_kwargs": {"enable_thinking": False}}
+        for attempt in range(2):
+            try:
+                r = requests.post(NVIDIA_URL, json=body, headers={"Authorization": f"Bearer {NVIDIA_KEY}"}, timeout=180)
+                if r.status_code in (401, 403):
+                    raise BadKey(f"NVIDIA refused the server key: HTTP {r.status_code}")
+                if r.status_code >= 400:
+                    raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+                text = (r.json()["choices"][0]["message"].get("content") or "").strip()
+                if not text:
+                    raise RuntimeError("empty answer")
+                _model_down.pop(model, None)
+                return text
+            except BadKey as e:
+                raise RuntimeError(str(e))
+            except Exception as e:
+                last = e
+                print(f"{model} attempt {attempt + 1} failed: {e}", flush=True)
+                if re.match(r"HTTP 4(?!29)", str(e)):
+                    break  # offline or retired: asking again won't help
+                if attempt == 0:
+                    time.sleep(4)
+        _model_down[model] = time.time() + 600
     raise RuntimeError(f"NVIDIA failed: {last}")
 
 

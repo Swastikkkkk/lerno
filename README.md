@@ -91,6 +91,7 @@ All optional. The backend runs with no keys at all.
 | Backend variable | What it does |
 | --- | --- |
 | `NVIDIA_API_KEY` | Uses Nemotron for every lesson. Free key from [build.nvidia.com](https://build.nvidia.com) |
+| `NVIDIA_BACKUP_MODELS` | Models to try, in order, when the main Nemotron model is down. Defaults to Nemotron 3.5 Super VL, then Lightning |
 | `GEMINI_API_KEY` | Uses Gemini for every lesson instead |
 | `POLLINATIONS_TOKEN` | Higher limits on the free model |
 | `MURF_API_KEY` | Recorded narration and translation. Without it the browser reads the lesson aloud |
