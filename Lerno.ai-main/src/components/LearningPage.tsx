@@ -190,13 +190,13 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
 
   return (
     <div className="flex flex-col items-center w-full min-h-screen md:h-screen md:overflow-hidden bg-black p-4 md:p-6">
-      <div className="z-10 flex items-center gap-3 mb-4 md:mb-5 shrink-0 w-full max-w-6xl justify-center relative">
+      <div className="z-10 flex flex-col md:flex-row items-center gap-3 mb-4 md:mb-5 shrink-0 w-full max-w-6xl justify-center relative">
         <div
           className={cn(
-            "group rounded-full border border-black/5 bg-neutral-900 text-base transition-all ease-in hover:cursor-pointer hover:bg-neutral-800 shadow-lg"
+            "group rounded-full border border-black/5 bg-neutral-900 text-base transition-all ease-in hover:cursor-pointer hover:bg-neutral-800 shadow-lg max-w-[calc(100%-6rem)] md:max-w-[55%]"
           )}
         >
-          <AnimatedShinyText className="inline-flex items-center justify-center px-6 py-2.5 font-medium text-lg transition ease-out">
+          <AnimatedShinyText className="inline-flex items-center justify-center px-5 md:px-6 py-2.5 font-medium text-base md:text-lg text-center transition ease-out">
             <AnimatePresence mode="wait">
               <motion.span
                 key={currentSlideIndex}
@@ -338,7 +338,7 @@ const LearningPage = ({ scenes, lessonId = null, initialNotes = "", live = false
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 transition={{ duration: 0.5, delay: 0.2 }}
-                className="flex-grow overflow-y-auto pr-2 text-white/70 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"
+                className="flex-grow overflow-y-auto pr-2 text-white/70 [scrollbar-color:rgba(255,255,255,0.18)_transparent] [scrollbar-width:thin]"
               >
                 <p>{shown.narration}</p>
                 {murfError && (

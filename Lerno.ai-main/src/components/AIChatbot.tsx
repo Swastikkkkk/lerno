@@ -11,13 +11,15 @@ const AIChatbot = ({ lessonTitle, lessonContent, currentQuestion }) => {
   ]);
   const [inputText, setInputText] = useState("");
   const [isTyping, setIsTyping] = useState(false);
-  const messagesEndRef = useRef(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const [chatHistory, setChatHistory] = useState([]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    // scroll only the chat box: scrollIntoView also dragged the whole lesson page down to the tutor on phones
+    const el = listRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [messages, isTyping]);
 
   const handleSendMessage = async (e) => {
     e.preventDefault();
@@ -62,8 +64,6 @@ const AIChatbot = ({ lessonTitle, lessonContent, currentQuestion }) => {
 
   return (
     <div className="relative group overflow-hidden rounded-xl border border-white/10 bg-zinc-900/50 backdrop-blur-sm transition-all duration-300 hover:border-white/30 hover:bg-zinc-900/70 h-full">
-      {/* Gradient background effect */}
-      <div className="absolute inset-0 bg-gradient-to-br from-violet-500/20 via-fuchsia-500/20 to-blue-500/20 opacity-0 group-hover:opacity-100 transition-opacity duration-500"></div>
       <div className="absolute inset-0 bg-grid-white/[0.02] bg-[size:20px_20px]"></div>
 
       {/* Chat interface */}
@@ -89,7 +89,7 @@ const AIChatbot = ({ lessonTitle, lessonContent, currentQuestion }) => {
         </div>
 
         {/* Messages container - flex-grow to take up available space */}
-        <div className="flex-grow overflow-y-auto pr-2 mb-3 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent">
+        <div ref={listRef} className="flex-grow overflow-y-auto pr-2 mb-3 [scrollbar-color:rgba(255,255,255,0.18)_transparent] [scrollbar-width:thin]">
           {messages.map((msg, index) => (
             <motion.div
               key={index}
@@ -103,7 +103,7 @@ const AIChatbot = ({ lessonTitle, lessonContent, currentQuestion }) => {
               <div
                 className={`px-3 py-2 rounded-lg max-w-[85%] ${
                   msg.type === "user"
-                    ? "bg-indigo-500/30 text-white"
+                    ? "bg-white text-black"
                     : "bg-white/10 text-white/80"
                 }`}
               >
@@ -131,7 +131,6 @@ const AIChatbot = ({ lessonTitle, lessonContent, currentQuestion }) => {
               </div>
             </div>
           )}
-          <div ref={messagesEndRef} />
         </div>
 
         {/* Input form */}
@@ -141,11 +140,12 @@ const AIChatbot = ({ lessonTitle, lessonContent, currentQuestion }) => {
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             placeholder="Ask about this lesson..."
-            className="w-full bg-white/5 text-white/80 placeholder-white/40 rounded-full px-4 py-2 pr-10 focus:outline-none focus:ring-1 focus:ring-purple-500/50 border border-white/10"
+            className="w-full bg-white/5 text-white/80 placeholder-white/40 rounded-full px-4 py-2 pr-10 focus:outline-none focus:ring-1 focus:ring-white/30 border border-white/10"
           />
           <button
             type="submit"
-            className="absolute right-1 top-1 bottom-1 px-2 rounded-full bg-purple-500/20 hover:bg-purple-500/40 transition-colors duration-200"
+            aria-label="Send"
+            className="absolute right-1 top-1 bottom-1 px-2 rounded-full bg-white/10 hover:bg-white/20 transition-colors duration-200"
             disabled={isTyping}
           >
             <svg
@@ -165,9 +165,6 @@ const AIChatbot = ({ lessonTitle, lessonContent, currentQuestion }) => {
           </button>
         </form>
       </div>
-
-      {/* Glowing border effect */}
-      <div className="absolute -inset-px bg-gradient-to-r from-violet-500/30 via-transparent to-blue-500/30 rounded-xl opacity-0 group-hover:opacity-100 blur-xl transition-opacity duration-500"></div>
     </div>
   );
 };

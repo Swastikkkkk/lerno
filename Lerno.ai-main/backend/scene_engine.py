@@ -1778,10 +1778,10 @@ class Flow(Visual):
         for i, it in enumerate((spec.get("items") or [])[:10]):
             if isinstance(it, dict):
                 self.items.append({"id": clean(it.get("id") or it.get("text") or f"n{i}", 24),
-                                   "text": clean(it.get("text") or it.get("id"), 26),
+                                   "text": clean(it.get("text") or it.get("id"), 44),
                                    "shape": str(it.get("shape") or "step").lower()})
             elif it:
-                self.items.append({"id": clean(it, 24), "text": clean(it, 26), "shape": "step"})
+                self.items.append({"id": clean(it, 24), "text": clean(it, 44), "shape": "step"})
         ids = [n["id"] for n in self.items]
         self.edges = []
         for e in (spec.get("edges") or [])[:16]:
@@ -1825,11 +1825,17 @@ class Flow(Visual):
         return level
 
     def shape_mob(self, n):
-        t = txt(n["text"], 26, FG, weight=MEDIUM, n=26)
-        fit(t, w=2.6, h=0.42)
-        w, h = max(1.5, t.width + 0.55), 0.82
-        if n["shape"] == "decision":
-            w, h = max(2.0, t.width + 1.2), 1.15
+        label = clean(n["text"], 44)
+        lines = 2 if len(label) > 20 else 1  # long labels take two lines instead of losing their last words
+        if lines == 2:
+            t = Text(wrap_words(label, max(14, len(label) // 2 + 4)), font=FONT, font_size=26, color=FG, weight=MEDIUM, line_spacing=0.8)
+        else:
+            t = txt(label, 26, FG, weight=MEDIUM, n=44)
+        fit(t, w=2.6, h=0.42 * lines)
+        w, h = max(1.5, t.width + 0.55), 0.82 if lines == 1 else 1.15
+        if n["shape"] == "decision":  # wide enough that the text stays inside the diamond's sloping sides
+            h = 1.15 if lines == 1 else 1.7
+            w = max(2.0, t.width / (1 - t.height / h) + 0.3)
             box = Polygon([0, h / 2, 0], [w / 2, 0, 0], [0, -h / 2, 0], [-w / 2, 0, 0], color=HOT, stroke_width=3)
         elif n["shape"] in ("start", "end"):
             box = RoundedRectangle(width=w, height=h, corner_radius=h / 2, color=ACC, stroke_width=3)

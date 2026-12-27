@@ -595,6 +595,15 @@ def _short(v, n=40):
     return re.sub(r"\s+", " ", str(v if v is not None else "")).strip()[:n]
 
 
+def _label(v, n=44):
+    """Like _short, but cuts between words. For text people read, not for ids, which must match exactly."""
+    s = re.sub(r"\s+", " ", str(v if v is not None else "")).strip()
+    if len(s) <= n:
+        return s
+    cut = s[:n]
+    return (cut if s[n] == " " or " " not in cut else cut.rsplit(" ", 1)[0]).rstrip(" ,;:")
+
+
 def normalize_spec(d: dict, title: str, narration: str) -> dict:
     """Clamp whatever the LLM sent into something the engine can always draw."""
     v = d.get("visual") if isinstance(d.get("visual"), dict) else {}
@@ -644,10 +653,10 @@ def normalize_spec(d: dict, title: str, narration: str) -> dict:
         for i, x in enumerate((v.get("items") or [])[:10]):
             if isinstance(x, dict):
                 sh = str(x.get("shape") or "step").lower()
-                items.append({"id": _short(x.get("id") or x.get("text") or f"n{i}", 24), "text": _short(x.get("text") or x.get("id"), 26),
+                items.append({"id": _short(x.get("id") or x.get("text") or f"n{i}", 24), "text": _label(x.get("text") or x.get("id")),
                               "shape": sh if sh in ("start", "end", "step", "decision", "io") else "step"})
             elif x:
-                items.append({"id": _short(x, 24), "text": _short(x, 26), "shape": "step"})
+                items.append({"id": _short(x, 24), "text": _label(x), "shape": "step"})
         out["items"] = items or [{"id": "a", "text": title[:24], "shape": "step"}]
         out["edges"] = [[_short(e[0], 24), _short(e[1], 24)] + ([_short(e[2], 8)] if len(e) > 2 and e[2] else [])
                         for e in (v.get("edges") or []) if isinstance(e, (list, tuple)) and len(e) >= 2][:16]
